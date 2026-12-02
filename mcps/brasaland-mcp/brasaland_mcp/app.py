@@ -23,13 +23,33 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from .auth import create_mcp_auth
-from .backend import BrasalandBackend
+from .backend import BrasalandBackend, delegated_user_token
 from .config import Settings
 from .tools import CORRELATION_ID_LENGTH, ToolDeps, invocation_context
 from .tools.incidents import register_incident_tools
 from .tools.inventory import register_inventory_tools
 
 SERVER_NAME = "Brasaland MCP"
+
+
+class DelegatedIdentityMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        token = None
+        if scope["type"] == "http":
+            headers = [value for key, value in scope.get("headers", []) if key.lower() == b"x-brasaland-user-token"]
+            if len(headers) == 1:
+                try:
+                    token = headers[0].decode("ascii").strip()
+                except UnicodeDecodeError:
+                    token = None
+        marker = delegated_user_token.set(token)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            delegated_user_token.reset(marker)
 
 SERVER_INSTRUCTIONS = (
     "Servidor MCP de Brasaland (cadena de restaurantes, Colombia y Florida). "
@@ -62,8 +82,6 @@ def build_app(
     if backend is None:
         backend = BrasalandBackend(
             settings.backend_url,
-            email=settings.backend_email,
-            password=settings.backend_password,
             timeout_seconds=settings.backend_timeout_seconds,
         )
 
@@ -123,7 +141,7 @@ def build_app(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
             *mcp_auth.resource_metadata_router().routes,
-            Mount("/", app=mcp_http_app, middleware=[bearer_auth]),
+            Mount("/", app=mcp_http_app, middleware=[bearer_auth, Middleware(DelegatedIdentityMiddleware)]),
         ],
         lifespan=lifespan,
     )

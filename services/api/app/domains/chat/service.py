@@ -5,6 +5,7 @@ import os
 from typing import Any
 
 from app.domains.analytics.incidents.analysis import VALID_LOCATION_IDS
+from app.domains.access.policy import access_context
 
 from .repository import (
     append_message,
@@ -28,7 +29,10 @@ def create_chat_session(user: dict, location_id: str) -> dict[str, Any]:
     user_id = str(user.get("uuid"))
     if not user_id:
         raise ValueError("usuario sin uuid")
-    return create_session(user_id, location_id)
+    context = access_context(user)
+    return create_session(
+        user_id, location_id, str(context.department_id), str(context.role_id), context.rank
+    )
 
 
 def get_chat_session(session_id: str) -> dict[str, Any] | None:
@@ -71,6 +75,13 @@ def validate_chat_session(session: dict[str, Any], user: dict) -> bool:
     if session.get("status") == "closed":
         return False
     if str(session.get("user_id")) != str(user.get("uuid")):
+        return False
+    context = access_context(user)
+    if (
+        session.get("department_id") != str(context.department_id)
+        or session.get("role_id") != str(context.role_id)
+        or session.get("role_rank") != context.rank
+    ):
         return False
     if session.get("location_id") not in VALID_LOCATION_IDS:
         return False

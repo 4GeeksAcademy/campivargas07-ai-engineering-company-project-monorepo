@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/lib/auth";
 import {
   type Supplier,
   type SupplierCreatePayload,
@@ -20,6 +21,8 @@ function formatMoney(amount: number, currency: string) {
 }
 
 export function SuppliersDirectory() {
+  const { user } = useAuth();
+  const rank = user?.user.role_rank ?? 0;
   // ── state ──
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(true);
@@ -201,6 +204,7 @@ export function SuppliersDirectory() {
             className="primary-button"
             onClick={() => setShowForm(!showForm)}
             type="button"
+            disabled={rank < 1}
           >
             {showForm ? "Cancelar" : "+ Nuevo proveedor"}
           </button>
@@ -382,8 +386,8 @@ export function SuppliersDirectory() {
                       </div>
                     ) : (
                       <span className="rate-value" title="Click to edit"
-                        style={{ cursor: "pointer" }}
-                        onClick={() => { setEditingRateId(s.id); setEditingRateValue(String(s.montoMinimoOrden)); }}>
+                        style={{ cursor: rank >= 2 ? "pointer" : "default" }}
+                        onClick={() => { if (rank >= 2) { setEditingRateId(s.id); setEditingRateValue(String(s.montoMinimoOrden)); } }}>
                         {formatMoney(s.montoMinimoOrden, s.moneda)}
                       </span>
                     )}
@@ -404,6 +408,7 @@ export function SuppliersDirectory() {
                       style={{ cursor: "pointer", border: "none", font: "inherit" }}
                       onClick={() => handleStatusToggle(s.id, s.status)}
                       type="button"
+                      disabled={rank < 2}
                     >
                       {s.status === "activo" ? "Suspender" : "Activar"}
                     </button>

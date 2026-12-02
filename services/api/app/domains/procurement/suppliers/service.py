@@ -27,6 +27,7 @@ def _doc_to_response(doc) -> SupplierResponse:
     """Convert a TinyDB document to a SupplierResponse."""
     return SupplierResponse(
         id=str(doc.doc_id),
+        department_id=doc.get("department_id"),
         nombre=doc["nombre"],
         pais=doc["pais"],
         contactoNombre=doc["contactoNombre"],
@@ -41,9 +42,10 @@ def _doc_to_response(doc) -> SupplierResponse:
     )
 
 
-def create_supplier(data: SupplierCreate) -> SupplierResponse:
+def create_supplier(data: SupplierCreate, department_id: str | None = None) -> SupplierResponse:
     """Insert a new supplier and return the created object with ID."""
-    doc = data.model_dump()
+    doc = data.model_dump(mode="json")
+    doc["department_id"] = department_id
     doc_id = suppliers_table.insert(doc)
     # Store doc_id as a queryable field for future lookups
     suppliers_table.update({"doc_id": doc_id}, doc_ids=[doc_id])
@@ -54,9 +56,13 @@ def create_supplier(data: SupplierCreate) -> SupplierResponse:
 def get_all_suppliers(
     country: Optional[str] = None,
     category: Optional[str] = None,
+    department_id: str | None = None,
 ) -> List[SupplierResponse]:
     """List all suppliers, optionally filtered by country and/or category."""
-    results = list(suppliers_table.all())
+    results = (
+        suppliers_table.search(_Q.department_id == department_id)
+        if department_id is not None else list(suppliers_table.all())
+    )
 
     if country is not None:
         results = [s for s in results if s["pais"] == country]

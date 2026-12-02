@@ -44,7 +44,7 @@ describe("authentication account pages", () => {
     vi.clearAllMocks();
   });
 
-  it("registers a user and enters the protected overview", async () => {
+  it("registers a pending user without entering the protected overview", async () => {
     register.mockResolvedValue(undefined);
     render(<RegisterPage />);
 
@@ -67,7 +67,8 @@ describe("authentication account pages", () => {
         phone: undefined,
         address: undefined,
       });
-      expect(push).toHaveBeenCalledWith("/backoffice/overview");
+      expect(screen.getByRole("status")).toHaveTextContent("Solicitud enviada");
+      expect(push).not.toHaveBeenCalled();
     });
   });
 

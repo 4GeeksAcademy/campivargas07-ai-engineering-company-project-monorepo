@@ -57,9 +57,9 @@ class IncidentRepository:
         doc = self._table.get(_Q.external_ref == external_ref)
         return Incident.from_dict(doc) if doc else None
 
-    def get_all(self) -> list[Incident]:
+    def get_all(self, department_id: str | None = None) -> list[Incident]:
         """Return all incidents ordered by reported_at descending."""
-        docs = self._table.all()
+        docs = self._table.search(_Q.department_id == department_id) if department_id is not None else self._table.all()
         incidents = [Incident.from_dict(d) for d in docs]
         incidents.sort(key=lambda i: i.reported_at, reverse=True)
         return incidents
@@ -92,9 +92,9 @@ class IncidentRepository:
     # Summary
     # ------------------------------------------------------------------
 
-    def get_summary(self) -> dict:
+    def get_summary(self, department_id: str | None = None) -> dict:
         """Compute aggregate summary of all incidents."""
-        incidents = self.get_all()
+        incidents = self.get_all(department_id=department_id)
         if not incidents:
             return {
                 "total": 0,

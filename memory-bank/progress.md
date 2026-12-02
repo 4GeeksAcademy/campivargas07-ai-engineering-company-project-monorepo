@@ -1,3 +1,25 @@
+# Roles y permisos: etapa de informes y administracion
+
+- La API resuelve asignaciones PostgreSQL por UUID estable de TinyDB para cada peticion HTTP. Se añadieron migracion SQL aditiva, semillas demo aisladas, endpoints de roles, departamentos y asignaciones, informes internos y registro pendiente. No se asignaron usuarios ni datos historicos reales.
+- Incidencias y proveedores filtran por departamento, con 403 por ID ajeno y cache de proveedores particionada; los historicos sin asignar no se muestran a usuarios no Admin. Exportaciones de analisis CSV se aislan por usuario y departamento.
+- El backoffice incluye vista Admin y asignacion independiente; registro deja la cuenta pendiente y muestra confirmacion. Los controles de incidencias y proveedores reflejan capacidad.
+- Verificacion: 94 pruebas API dirigidas y 25 pruebas UI aprobadas, typecheck y build del backoffice correctos. Una API HTTP aislada con SQLite confirmo 403 cruzados Felipe/Lucia, 403 de empleado y supervisor, acceso transversal Admin y cambios de asignacion con el mismo JWT.
+- La vista Admin sincroniza sus campos al recibir asignaciones o nombres actualizados; prueba enfocada posterior: 4 aprobadas y typecheck correcto.
+- Inventario, RFP/SSE al conectar, agente, conocimiento y sesiones HTTP de chat rechazan cuentas sin asignacion. Pruebas posteriores: 52 y 27 aprobadas, incluidas regresiones y asignaciones; esto no impone alcance departamental ni comprueba sesiones SSE/WS activas.
+- PostgreSQL aislado: migracion y semillas aplicadas dos veces; 3 roles, 6 departamentos, 5 asignaciones y 2 informes. Se verificaron por HTTP 403 cruzados, capacidad insuficiente, Admin transversal y cambios independientes con el mismo JWT. Cinco pruebas de inventario PostgreSQL y nueve pruebas de acceso (seis SQLite y tres PostgreSQL, incluida HTTP) aprobaron.
+- Tras autorizacion del usuario, inventario exige sedes asignadas por Admin y filtra movimientos y saldos por departamento y sede; catalogo global de escritura solo Admin. La migracion `002_inventory_scope.sql` deja historicos sin asignar. API: 26 pruebas dirigidas, migracion PostgreSQL y 5 pruebas PostgreSQL de inventario aprobadas; UI: 5 pruebas aprobadas.
+- RFP incorpora participantes explicitos por solicitud, Admin sin acceso implicito, aprobadores y CEO autorizados explicitamente y SSE que revalida sesion y filtra antes del limite. Historicos y aprobadores anteriores quedan sin concesion; `003_rfp_participants.sql` paso dos aplicaciones en PostgreSQL aislado, pero no se ha aplicado a la base del usuario. Doce pruebas dirigidas de RFP y migracion aprobaron.
+- Agente/MCP delega el JWT de usuario a la API y deniega sin identidad; las conversaciones HTTP se aislan por asignacion y se revalidan al responder. WebSocket revalida y cancela generacion al revocar; chats historicos sin asignacion no se reabren. MCP: 45 pruebas dirigidas, otra de aislamiento entre usuarios y diez de transporte; API/chat: 20 pruebas antes del cambio de aislamiento historico y cuatro pruebas aisladas con pipelines simulados, incluidas revocacion HTTP/WebSocket y rechazo del chat historico.
+- Los trabajos RFP revalidan token, asignacion y participacion antes de procesar y antes de cada commit gestionado por la API; ocho pruebas aisladas con SQLite y pipeline simulado pasaron, incluyendo cambios de rol/departamento, desactivacion, revocacion y token invalido o vencido. No se verificaron los bloqueos `FOR UPDATE` en PostgreSQL ni la suite SSE completa despues de adaptar las firmas.
+- Limites: trabajos RFP en segundo plano no tienen revocacion integral; la politica de la organizacion restringe `data/pipelines/`, `.next/types` y `mcps/brasaland-mcp/.env.example`. No desplegar como solucion de seguridad integral. Se prepara una PR en borrador, pendiente de validacion y aprobacion del CTO.
+
+# Roles y permisos: inicio de implementacion
+
+- Se creo `feature/roles-permissions` desde `origin/main` verificado en `ae0367a8c8aa549f7ddba2b985babb3b6f5e66d4`, sin alterar cambios ajenos.
+- Se definieron modelos SQL independientes para roles, departamentos, asignaciones y reportes internos, junto con una funcion de semillas idempotentes para roles y departamentos; aun no estan conectados a la API ni a migraciones. Los identificadores de usuarios son UUID estables, sin FK entre PostgreSQL y TinyDB.
+- Pruebas aisladas del modelo y semillas: 5 aprobadas con `cd services/api && uv run --no-sync python -m pytest -q tests/test_access_models.py`. El primer intento con `pytest` directo fallo al importar `app`; se corrigio usando `python -m pytest`.
+- No se ha implementado ni validado autorizacion, migracion de datos, endpoints o backoffice. Las decisiones sobre sedes, catalogo compartido, RFP/CEO, bootstrap y limites del agente siguen pendientes de revision del CTO.
+
 # Auditoria y publicacion autorizadas - 30 de octubre de 2026
 
 - El usuario autorizo modificar `mcps/` y hacer commit/push a la rama de PR #32, sin merge. Se incorporan las dos correcciones locales anteriores y su evidencia; se excluyen datos operativos y metadatos egg-info.

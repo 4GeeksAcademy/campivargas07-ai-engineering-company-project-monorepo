@@ -35,6 +35,19 @@ from app.domains.operations.inventory.repository import get_stock_for_ingredient
 from app.domains.operations.inventory.seed import seed_inventory
 
 
+@pytest.fixture
+def auth_headers(assigned_admin_headers, db_session, test_db):
+    from app.domains.access.models import UserLocationGrant
+
+    user = test_db.table("users").all()[0]
+    db_session.add_all([
+        UserLocationGrant(user_uuid=uuid.UUID(user["uuid"]), local_id="MED-001"),
+        UserLocationGrant(user_uuid=uuid.UUID(user["uuid"]), local_id="MIA-001"),
+    ])
+    db_session.commit()
+    return assigned_admin_headers
+
+
 # ────────────────────────────────────────────────────────────
 # 1. Table Creation & Registration
 # ────────────────────────────────────────────────────────────
@@ -301,10 +314,18 @@ def test_unauthenticated_requests_rejected(client: TestClient):
     assert client.get("/inventory/orders").status_code == 401
 
 
-def test_creator_uuid_saved_in_orders(client: TestClient, create_test_user, auth_headers):
+def test_creator_uuid_saved_in_orders(client: TestClient, create_test_user, auth_headers, db_session):
     """Movements save the exact UUID of the authenticated user in TinyDB."""
     test_uuid = str(uuid.uuid4())
     user = create_test_user(email="supervisor@brasaland.com", user_uuid=test_uuid)
+    from app.domains.access.models import Department, Role, UserAssignment, UserLocationGrant
+    from sqlmodel import select
+
+    role = db_session.exec(select(Role).where(Role.code == "admin")).one()
+    department = db_session.exec(select(Department).where(Department.code == "procurement")).one()
+    db_session.add(UserAssignment(user_uuid=uuid.UUID(test_uuid), role_id=role.id, department_id=department.id))
+    db_session.add(UserLocationGrant(user_uuid=uuid.UUID(test_uuid), local_id="MED-001"))
+    db_session.commit()
 
     from app.domains.auth.service import create_access_token
     token = create_access_token(data={"sub": str(user.doc_id), "role": user["role"]})
@@ -405,20 +426,20 @@ def test_seed_idempotency_and_net_stock(sqlite_engine, create_test_user):
         ing_003 = get_ingredient_by_sku(session, "ING-003")
         ing_006 = get_ingredient_by_sku(session, "ING-006")
 
-        stock_med_001 = get_stock_for_ingredient_and_local(session, ing_001.id, "MED-001")
+        stock_med_001 = get_stock_for_ingredient_and_local(session, ing_001.id, "MED-001", None)
         assert stock_med_001 == Decimal("8.0")
 
-        stock_med_002 = get_stock_for_ingredient_and_local(session, ing_002.id, "MED-001")
+        stock_med_002 = get_stock_for_ingredient_and_local(session, ing_002.id, "MED-001", None)
         assert stock_med_002 == Decimal("25.0")
 
-        stock_med_003 = get_stock_for_ingredient_and_local(session, ing_003.id, "MED-001")
+        stock_med_003 = get_stock_for_ingredient_and_local(session, ing_003.id, "MED-001", None)
         assert stock_med_003 == Decimal("3.0")
 
         # Verify net stock for MIA-001
-        stock_mia_001 = get_stock_for_ingredient_and_local(session, ing_001.id, "MIA-001")
+        stock_mia_001 = get_stock_for_ingredient_and_local(session, ing_001.id, "MIA-001", None)
         assert stock_mia_001 == Decimal("45.0")
 
-        stock_mia_006 = get_stock_for_ingredient_and_local(session, ing_006.id, "MIA-001")
+        stock_mia_006 = get_stock_for_ingredient_and_local(session, ing_006.id, "MIA-001", None)
         assert stock_mia_006 == Decimal("10.0")
 
         # Second execution: idempotency test

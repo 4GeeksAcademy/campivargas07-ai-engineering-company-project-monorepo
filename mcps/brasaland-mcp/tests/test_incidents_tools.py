@@ -10,7 +10,7 @@ import logging
 
 import pytest
 
-from .conftest import SAMPLE_INCIDENT, call_tool
+from .conftest import SAMPLE_INCIDENT, call_tool, run_mcp_session
 
 INCIDENT_ID = "3f2a9c1b4d5e"
 
@@ -34,7 +34,38 @@ def test_get_incident_success(mcp_server, token_readonly, mock_brasaland):
     assert payload["data"]["category"] == "EQUIPMENT"
     req = mock_brasaland.requests[-1]
     assert (req.method, req.path) == ("GET", f"/api/incidents/{INCIDENT_ID}")
-    assert req.has_auth  # service JWT present towards the backend
+    assert req.authorization == "Bearer test-user-jwt"
+
+
+def test_missing_delegated_user_is_denied_before_backend(mcp_server, token_readonly, mock_brasaland):
+    outcome = run_mcp_session(
+        mcp_server.mcp_url, token_readonly, "call_tool", "get_incident",
+        {"incident_id": INCIDENT_ID}, delegated_token=None,
+    )
+    assert _payload(outcome)["status"] == "insufficient_scope"
+    assert mock_brasaland.requests == []
+
+
+def test_backend_denial_is_propagated(mcp_server, token_readonly, mock_brasaland):
+    mock_brasaland.set_response("GET", f"/api/incidents/{INCIDENT_ID}", 403, {"detail": "out of scope"})
+    outcome = call_tool(mcp_server, token_readonly, "get_incident", {"incident_id": INCIDENT_ID})
+    assert _payload(outcome)["status"] == "insufficient_scope"
+
+
+def test_distinct_delegated_users_keep_backend_scope(mcp_server, token_readonly, mock_brasaland):
+    mock_brasaland.required_authorization = "Bearer user-a"
+    mock_brasaland.set_response("GET", f"/api/incidents/{INCIDENT_ID}", 200, SAMPLE_INCIDENT)
+    allowed = run_mcp_session(
+        mcp_server.mcp_url, token_readonly, "call_tool", "get_incident",
+        {"incident_id": INCIDENT_ID}, delegated_token="user-a",
+    )
+    denied = run_mcp_session(
+        mcp_server.mcp_url, token_readonly, "call_tool", "get_incident",
+        {"incident_id": INCIDENT_ID}, delegated_token="user-b",
+    )
+    assert _payload(allowed)["status"] == "success"
+    assert _payload(denied)["status"] == "insufficient_scope"
+    assert [r.authorization for r in mock_brasaland.requests] == ["Bearer user-a", "Bearer user-b"]
 
 
 def test_get_incident_invalid_id_format_never_hits_backend(mcp_server, token_readonly, mock_brasaland):

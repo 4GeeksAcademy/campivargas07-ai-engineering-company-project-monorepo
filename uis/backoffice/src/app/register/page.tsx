@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
 
 const styles = {
@@ -209,8 +208,8 @@ export default function RegisterPage() {
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const { register } = useAuth();
-  const router = useRouter();
 
   const getPasswordStrength = (password: string) => {
     let level = 0;
@@ -250,7 +249,7 @@ export default function RegisterPage() {
         phone: formData.phone || undefined,
         address: formData.address || undefined,
       });
-      router.push('/backoffice/overview');
+      setSubmitted(true);
     } catch (err) {
       setErrors({ general: err instanceof Error ? err.message : 'Error al registrar' });
     } finally {
@@ -288,6 +287,9 @@ export default function RegisterPage() {
         {/* Title */}
         <h1 style={styles.title}>Crear Cuenta</h1>
         <p style={styles.subtitle}>Completa tus datos para unirte al equipo</p>
+        {submitted && (
+          <div role="status">Solicitud enviada. Un administrador debe asignar tu rol y departamento y activar tu cuenta.</div>
+        )}
 
         {/* Error Banner */}
         {errors.general && (

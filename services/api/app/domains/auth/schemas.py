@@ -35,6 +35,12 @@ class UserOut(BaseModel):
     role: str
     is_active: bool
     created_at: str
+    role_id: str | None = None
+    department_id: str | None = None
+    role_name: str | None = None
+    role_rank: int | None = None
+    department_code: str | None = None
+    department_name: str | None = None
 
 
 class ProfileOut(BaseModel):

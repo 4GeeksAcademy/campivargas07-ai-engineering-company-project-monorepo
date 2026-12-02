@@ -3,14 +3,19 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Awaitable, Callable
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.engine import Engine
+from sqlmodel import Session
 
+from app.database import get_db_engine
 from app.domains.agent.streaming import stream_agent_query
+from app.domains.access.policy import AccessContext, access_context
 from app.domains.auth.dependencies import get_current_user
-from app.domains.auth.service import decode_access_token
 from app.domains.chat.pubsub import get_session_channel
 from app.domains.chat.service import (
     append_chat_message,
@@ -30,7 +35,7 @@ class CreateSessionRequest(BaseModel):
     location_id: str = Field(min_length=1, max_length=32)
 
 
-@router.post("/sessions")
+@router.post("/sessions", dependencies=[Depends(access_context)])
 def create_session(body: CreateSessionRequest, current_user: dict = Depends(get_current_user)):
     try:
         session = create_chat_session(current_user, body.location_id)
@@ -39,7 +44,7 @@ def create_session(body: CreateSessionRequest, current_user: dict = Depends(get_
     return session
 
 
-@router.get("/sessions/{session_id}")
+@router.get("/sessions/{session_id}", dependencies=[Depends(access_context)])
 def get_session(session_id: str, current_user: dict = Depends(get_current_user)):
     session = get_chat_session(session_id)
     if session is None or not validate_chat_session(session, current_user):
@@ -48,51 +53,54 @@ def get_session(session_id: str, current_user: dict = Depends(get_current_user))
     return {"session": session, "messages": messages}
 
 
-async def _authenticate_websocket(websocket: WebSocket) -> tuple[dict[str, Any] | None, str | None]:
+async def _authenticate_websocket(
+    websocket: WebSocket, engine: Engine
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    async def resolve(token: str) -> dict:
+        with Session(engine) as db:
+            user = await get_current_user(token, db)
+            access_context(user)
+            return user
+
     # Query string auth
     token = websocket.query_params.get("token")
     session_id = websocket.query_params.get("session_id")
     if token:
-        user = _user_from_token(token)
-        if user is not None:
-            return user, session_id
+        try:
+            user = await resolve(token)
+            return user, session_id, token
+        except HTTPException:
+            pass
     # First-frame auth with timeout
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
         frame = json.loads(raw)
-        if frame.get("event") == "auth":
-            token = (frame.get("data") or {}).get("token")
-            session_id = session_id or (frame.get("data") or {}).get("session_id")
-            user = _user_from_token(token or "")
-            if user is not None:
-                await websocket.send_json({"event": "auth_ok", "data": {}})
-                return user, session_id
-    except Exception:
+        data = frame.get("data") if isinstance(frame, dict) else None
+        if isinstance(data, dict) and frame.get("event") == "auth":
+            token = data.get("token")
+            session_id = session_id or data.get("session_id")
+            user = await resolve(token or "")
+            await websocket.send_json({"event": "auth_ok", "data": {}})
+            return user, session_id, token
+    except (HTTPException, asyncio.TimeoutError, json.JSONDecodeError, WebSocketDisconnect):
         pass
-    return None, session_id
+    return None, session_id, None
 
 
-def _user_from_token(token: str) -> dict[str, Any] | None:
-    payload = decode_access_token(token)
-    if payload is None:
-        return None
-    # Reuse get_current_user logic by looking up users_table.
-    from app.database import users_table
+async def _check_websocket_access(
+    token: str, engine: Engine, initial_context: AccessContext, session_id: str
+) -> None:
+    with Session(engine) as db:
+        user = await get_current_user(token, db)
+        if access_context(user) != initial_context:
+            raise HTTPException(status_code=403, detail="Assignment changed")
+        session = get_chat_session(session_id)
+        if session is None or not validate_chat_session(session, user):
+            raise HTTPException(status_code=403, detail="Chat access revoked")
 
-    user_id = payload.get("sub")
-    try:
-        user_doc = users_table.get(doc_id=int(user_id))
-    except (ValueError, TypeError):
-        return None
-    if user_doc is None or not user_doc.get("is_active", False):
-        return None
-    if "uuid" not in user_doc:
-        import uuid
 
-        stable = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"brasaland-user-{user_doc.doc_id}"))
-        users_table.update({"uuid": stable}, doc_ids=[user_doc.doc_id])
-        user_doc["uuid"] = stable
-    return user_doc
+def _websocket_engine() -> Engine:
+    return get_db_engine()
 
 
 def _allowed_websocket_origins() -> set[str]:
@@ -104,15 +112,15 @@ def _allowed_websocket_origins() -> set[str]:
 
 
 @router.websocket("/ws")
-async def websocket_chat(websocket: WebSocket):
+async def websocket_chat(websocket: WebSocket, engine: Engine = Depends(_websocket_engine)):
     await websocket.accept()
     origin = websocket.headers.get("origin")
     if origin is not None and origin not in _allowed_websocket_origins():
         await websocket.send_json({"event": "error", "data": {"code": "forbidden_origin", "message": "Origen no permitido"}})
         await websocket.close(code=4403)
         return
-    user, session_id = await _authenticate_websocket(websocket)
-    if user is None:
+    user, session_id, token = await _authenticate_websocket(websocket, engine)
+    if user is None or token is None:
         await websocket.send_json({"event": "error", "data": {"code": "unauthorized", "message": "Autenticación requerida"}})
         await websocket.close(code=4401)
         return
@@ -136,23 +144,56 @@ async def websocket_chat(websocket: WebSocket):
         "data": {"session_id": session_id, "status": session.get("status"), "messages": messages, "active_generation": channel.active_generation},
     })
 
-    receive_task = asyncio.create_task(_receive_loop(websocket, session_id, user, channel))
-    send_task = asyncio.create_task(_send_loop(websocket, subscriber, session_id))
+    initial_context = access_context(user)
 
-    done, pending = await asyncio.wait({receive_task, send_task}, return_when=asyncio.FIRST_COMPLETED)
-    for task in pending:
-        task.cancel()
-    for task in done:
-        try:
-            task.result()
-        except Exception:
-            pass
-    await channel.unsubscribe(subscriber)
+    async def check_access():
+        await _check_websocket_access(token, engine, initial_context, session_id)
+
+    async def watch_access():
+        while True:
+            await asyncio.sleep(1)
+            await check_access()
+
+    receive_task = asyncio.create_task(_receive_loop(websocket, session_id, user, channel, token, check_access))
+    send_task = asyncio.create_task(_send_loop(websocket, subscriber, session_id, check_access))
+    watch_task = asyncio.create_task(watch_access())
+    tasks = {receive_task, send_task, watch_task}
+    try:
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(*pending, return_exceptions=True)
+        revoked = False
+        for task in done:
+            try:
+                task.result()
+            except HTTPException:
+                revoked = True
+            except WebSocketDisconnect:
+                pass
+        if revoked:
+            if channel.generation_task is not None and not channel.generation_task.done():
+                channel.generation_task.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(channel.generation_task, return_exceptions=True)
+            await websocket.send_json({"event": "error", "data": {"code": "authorization_revoked", "message": "Acceso revocado"}})
+            await websocket.close(code=4403)
+    finally:
+        with anyio.CancelScope(shield=True):
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await channel.unsubscribe(subscriber)
 
 
-async def _receive_loop(websocket: WebSocket, session_id: str, user: dict, channel) -> None:
+async def _receive_loop(
+    websocket: WebSocket, session_id: str, user: dict, channel, token: str,
+    check_access: Callable[[], Awaitable[None]],
+) -> None:
     while True:
         text = await websocket.receive_text()
+        await check_access()
         if len(text) > 8192:
             await channel.publish({"event": "error", "data": {"session_id": session_id, "code": "frame_too_large", "message": "Frame demasiado grande"}})
             continue
@@ -164,14 +205,17 @@ async def _receive_loop(websocket: WebSocket, session_id: str, user: dict, chann
         event = frame.get("event")
         data = frame.get("data") or {}
         if event == "user_message":
-            await _handle_user_message(session_id, user, channel, data)
+            await _handle_user_message(session_id, user, channel, data, token, check_access)
         elif event == "interrupt_requested":
-            await _handle_interrupt(session_id, user, channel, data)
+            await _handle_interrupt(session_id, user, channel, data, token, check_access)
         else:
             await channel.publish({"event": "error", "data": {"session_id": session_id, "code": "unknown_event", "message": "Evento no soportado"}})
 
 
-async def _handle_user_message(session_id: str, user: dict, channel, data: dict) -> None:
+async def _handle_user_message(
+    session_id: str, user: dict, channel, data: dict, token: str,
+    check_access: Callable[[], Awaitable[None]],
+) -> None:
     from app.common.rate_limit import check_rate_limit
 
     text = str(data.get("text", "")).strip()
@@ -185,7 +229,7 @@ async def _handle_user_message(session_id: str, user: dict, channel, data: dict)
         return
     # If a generation is active, treat as implicit interrupt with new_input.
     if channel.active_generation is not None:
-        await _handle_interrupt(session_id, user, channel, {"generation_id": channel.active_generation, "new_input": text})
+        await _handle_interrupt(session_id, user, channel, {"generation_id": channel.active_generation, "new_input": text}, token, check_access)
         return
     from uuid import uuid4
 
@@ -207,6 +251,7 @@ async def _handle_user_message(session_id: str, user: dict, channel, data: dict)
         try:
             async def on_token(token: str, sequence: int, deterministic: bool):
                 nonlocal seq
+                await check_access()
                 seq = sequence
                 accumulated.append(token)
                 await channel.publish({
@@ -225,6 +270,7 @@ async def _handle_user_message(session_id: str, user: dict, channel, data: dict)
                 thread_id=session_id,
                 conversation_id=session_id,
                 user_uuid=user.get("uuid"),
+                delegated_token=token,
                 on_token=on_token,
             )
             answer = result.get("answer", "")
@@ -266,7 +312,10 @@ async def _handle_user_message(session_id: str, user: dict, channel, data: dict)
     channel.generation_task = task
 
 
-async def _handle_interrupt(session_id: str, user: dict, channel, data: dict) -> None:
+async def _handle_interrupt(
+    session_id: str, user: dict, channel, data: dict, token: str,
+    check_access: Callable[[], Awaitable[None]],
+) -> None:
     generation_id = data.get("generation_id") or channel.active_generation
     new_input = str(data.get("new_input", "")).strip()
     if channel.active_generation is None or generation_id != channel.active_generation:
@@ -279,10 +328,13 @@ async def _handle_interrupt(session_id: str, user: dict, channel, data: dict) ->
             pass
     channel.generation_task = None
     if new_input:
-        await _handle_user_message(session_id, user, channel, {"text": new_input})
+        await _handle_user_message(session_id, user, channel, {"text": new_input}, token, check_access)
 
 
-async def _send_loop(websocket: WebSocket, subscriber, session_id: str) -> None:
+async def _send_loop(
+    websocket: WebSocket, subscriber, session_id: str, check_access: Callable[[], Awaitable[None]]
+) -> None:
     while True:
         event = await subscriber.get()
+        await check_access()
         await websocket.send_json(event)

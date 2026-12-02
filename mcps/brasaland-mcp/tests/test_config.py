@@ -12,8 +12,6 @@ def _set_env(monkeypatch, **overrides):
         "MCP_RESOURCE_ID": "https://cs-9100.app.github.dev/mcp",
         "MCP_AUTH_ISSUER": "https://issuer.example/",
         "BRASALAND_API_URL": "http://127.0.0.1:8000",
-        "MCP_BACKEND_SERVICE_EMAIL": "mcp-service@brasaland.test",
-        "MCP_BACKEND_SERVICE_PASSWORD": "secret",
     }
     base.update(overrides)
     for key, value in base.items():
@@ -39,11 +37,11 @@ def test_missing_mandatory_variable_fails(monkeypatch):
         load_settings()
 
 
-def test_missing_service_credentials_fail(monkeypatch):
+def test_service_credentials_are_not_required(monkeypatch):
     _set_env(monkeypatch)
-    monkeypatch.delenv("MCP_BACKEND_SERVICE_PASSWORD")
-    with pytest.raises(ConfigError, match="MCP_BACKEND_SERVICE_PASSWORD"):
-        load_settings()
+    monkeypatch.delenv("MCP_BACKEND_SERVICE_PASSWORD", raising=False)
+    monkeypatch.delenv("MCP_BACKEND_SERVICE_EMAIL", raising=False)
+    assert load_settings().backend_url == "http://127.0.0.1:8000"
 
 
 def test_relative_urls_rejected(monkeypatch):

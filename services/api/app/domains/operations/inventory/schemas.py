@@ -56,6 +56,7 @@ class IngredientWithStockResponse(BaseModel):
     perishable: bool
     created_at: datetime
     local_id: str = Field(..., description="Restaurant location ID for which current_stock is calculated")
+    department_id: uuid.UUID
     current_stock: Decimal = Field(..., description="Dynamic stock: SUM(inbound) - SUM(outbound) for local_id")
 
     model_config = ConfigDict(from_attributes=True)
@@ -65,12 +66,14 @@ class InboundOrderCreate(BaseModel):
     ingredient_id: uuid.UUID = Field(..., description="Target ingredient UUID")
     local_id: str = Field(..., min_length=1, max_length=50, description="Destination restaurant location ID")
     quantity: Decimal = Field(..., gt=0, description="Strictly positive inbound quantity")
+    department_id: uuid.UUID | None = None
 
 
 class OutboundOrderCreate(BaseModel):
     ingredient_id: uuid.UUID = Field(..., description="Target ingredient UUID")
     local_id: str = Field(..., min_length=1, max_length=50, description="Source restaurant location ID")
     quantity: Decimal = Field(..., gt=0, description="Strictly positive outbound quantity")
+    department_id: uuid.UUID | None = None
 
 
 class OrderResponse(BaseModel):
@@ -82,6 +85,7 @@ class OrderResponse(BaseModel):
     local_id: str
     quantity: Decimal
     user_uuid: uuid.UUID
+    department_id: uuid.UUID | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

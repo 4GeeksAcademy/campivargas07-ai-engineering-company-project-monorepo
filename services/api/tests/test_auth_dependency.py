@@ -15,15 +15,16 @@ from app.domains.auth.service import create_access_token
 
 
 @pytest.mark.anyio
-async def test_get_current_user_valid_token(create_test_user) -> None:
+async def test_get_current_user_valid_token(create_test_user, db_session) -> None:
     """A valid token for an active user returns the user database record."""
     user = create_test_user(email="valido@brasaland.com", is_active=True)
     token = create_access_token(data={"sub": str(user.doc_id), "role": user["role"]})
 
-    resolved_user = await get_current_user(token=token)
+    resolved_user = await get_current_user(token=token, session=db_session)
     assert resolved_user is not None
     assert resolved_user["email"] == "valido@brasaland.com"
     assert resolved_user["doc_id"] == user.doc_id
+    assert resolved_user["role"] == "unassigned"
 
 
 @pytest.mark.anyio

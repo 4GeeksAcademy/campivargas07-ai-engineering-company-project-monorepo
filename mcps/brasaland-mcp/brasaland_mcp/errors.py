@@ -93,11 +93,9 @@ def classify_backend_error(
     if status_code == 409:
         return ToolStatus.DUPLICATE, message, field
     if status_code in {401, 403}:
-        # The MCP service account lost access to the backend: an availability
-        # problem from the client's perspective, never a credential leak.
         return (
-            ToolStatus.BACKEND_UNAVAILABLE,
-            "El backend de Brasaland rechazó la credencial del servicio MCP.",
+            ToolStatus.INSUFFICIENT_SCOPE,
+            "La identidad delegada no tiene acceso a este recurso.",
             None,
         )
     if status_code == 422:

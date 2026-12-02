@@ -30,7 +30,7 @@ def _doc_to_response(doc) -> UserResponse:
     )
 
 
-def create_user(data: UserCreate) -> UserResponse:
+def create_user(data: UserCreate, *, is_active: bool = False) -> UserResponse:
     """
     Create a new user with hashed password and stable UUID.
     Also creates a linked Profile if name/phone/address are provided.
@@ -52,7 +52,7 @@ def create_user(data: UserCreate) -> UserResponse:
         "hashed_password": hash_password(data.password),
         # Public self-registration can never select a privileged role.
         "role": "user",
-        "is_active": True,
+        "is_active": is_active,
         "created_at": now,
     }
 
@@ -112,9 +112,6 @@ def update_user(user_id: str, data: UserUpdate) -> Optional[UserResponse]:
                 detail=f"A user with email '{data.email}' already exists",
             )
         updates["email"] = data.email
-    if data.role is not None:
-        updates["role"] = data.role.value
-
     if updates:
         users_table.update(updates, doc_ids=[doc_id])
 

@@ -174,12 +174,39 @@ def create_test_user(test_db: TinyDB):
 
 
 @pytest.fixture
-def auth_headers(create_test_user):
-    """Provides valid Bearer authorization headers."""
+def auth_headers(create_test_user, db_session):
+    """Provides Bearer authorization for an assigned employee."""
+    from app.domains.access.models import Department, Role, UserAssignment
+
     user = create_test_user()
+    role = Role(code="employee", name="Employee", rank=1)
+    department = Department(code="operations", name="Operations")
+    db_session.add_all([role, department])
+    db_session.commit()
+    db_session.add(UserAssignment(
+        user_uuid=uuid.UUID(user["uuid"]), role_id=role.id, department_id=department.id,
+    ))
+    db_session.commit()
     token = auth_service.create_access_token(
         data={"sub": str(user.doc_id), "role": user["role"]}
     )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def assigned_admin_headers(create_test_user, db_session):
+    from app.domains.access.models import Department, Role, UserAssignment
+
+    user = create_test_user()
+    role = Role(code="admin", name="Admin", rank=3)
+    department = Department(code="procurement", name="Procurement and Suppliers")
+    db_session.add_all([role, department])
+    db_session.commit()
+    db_session.add(UserAssignment(
+        user_uuid=uuid.UUID(user["uuid"]), role_id=role.id, department_id=department.id,
+    ))
+    db_session.commit()
+    token = auth_service.create_access_token(data={"sub": str(user.doc_id)})
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -191,6 +218,9 @@ def client(sqlite_engine) -> Generator[TestClient, None, None]:
             yield session
 
     app.dependency_overrides[get_db] = _override_get_db
+    from app.domains.chat.router import _websocket_engine
+
+    app.dependency_overrides[_websocket_engine] = lambda: sqlite_engine
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

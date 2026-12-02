@@ -1,8 +1,6 @@
 """Environment-driven configuration for the Brasaland MCP server.
 
-No credential or provider value has an invented default: issuer, resource id,
-backend URL and the MCP service-account credentials are mandatory and come
-exclusively from the environment (.env is Git-ignored; see .env.example).
+Issuer, resource id and backend URL come from the environment.
 """
 
 from __future__ import annotations
@@ -57,13 +55,9 @@ class Settings:
     auth_server_type: str
     """`oidc` (OpenID Connect discovery) or `oauth` (RFC 8414)."""
 
-    # --- Boundary 2: MCP -> Brasaland API (service account) ---
+    # --- Boundary 2: MCP -> Brasaland API (delegated user) ---
     backend_url: str
     """Base URL of the Brasaland FastAPI backend (internal; never exposed)."""
-
-    backend_email: str
-    backend_password: str
-    """Dedicated MCP service account on the Brasaland backend. Environment-only."""
 
     backend_timeout_seconds: float = 5.0
 
@@ -98,8 +92,6 @@ def load_settings() -> Settings:
         auth_issuer=auth_issuer,
         auth_server_type=auth_type,
         backend_url=backend_url,
-        backend_email=_require("MCP_BACKEND_SERVICE_EMAIL"),
-        backend_password=_require("MCP_BACKEND_SERVICE_PASSWORD"),
         backend_timeout_seconds=_positive_float(
             "MCP_BACKEND_TIMEOUT_SECONDS",
             os.getenv("MCP_BACKEND_TIMEOUT_SECONDS", "").strip(),

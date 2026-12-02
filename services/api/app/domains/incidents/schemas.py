@@ -4,6 +4,8 @@ schemas.py — Brasaland · Incident API request/response schemas (Pydantic v2)
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from pydantic import BaseModel, Field
 
 
@@ -16,6 +18,7 @@ class IncidentCreateRequest(BaseModel):
     description: str = Field(..., min_length=5)
     category: str = Field(..., description="One of: CUSTOMER_COMPLAINT, EQUIPMENT, SUPPLY, FOOD_QUALITY, STAFF")
     branch: str = Field(..., description="One of: COL-01..COL-10, FLA-01..FLA-04, HQ-MDE")
+    department_id: UUID | None = None
 
 
 class IncidentStatusUpdateRequest(BaseModel):
@@ -37,6 +40,7 @@ class IncidentResponse(BaseModel):
     updated_at: str
     origin: str
     external_ref: str | None = None
+    department_id: str | None = None
 
 
 class IncidentSummaryByCategory(BaseModel):

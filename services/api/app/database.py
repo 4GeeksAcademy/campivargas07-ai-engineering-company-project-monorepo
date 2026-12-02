@@ -80,6 +80,13 @@ def init_db(bind_engine=None) -> None:
     Explicitly imports all domain models before create_all to ensure registration.
     """
     # Import domain models before table creation
+    from app.domains.access.models import (  # noqa: F401
+        Department,
+        InternalReport,
+        Role,
+        UserAssignment,
+        UserLocationGrant,
+    )
     from app.domains.operations.inventory.models import (  # noqa: F401
         Ingredient,
         IngredientEntry,
@@ -87,6 +94,7 @@ def init_db(bind_engine=None) -> None:
     )
     from app.domains.rfp.models import (  # noqa: F401
         RfpApprovalRun,
+        RfpParticipant,
         RfpDepartmentApprover,
         RfpClassification,
         RfpConflict,

@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import io
-import os
-import os
 import uuid
 
 import pytest
@@ -11,7 +9,8 @@ from pypdf import PdfWriter
 from sqlmodel import Session
 
 from app.database import init_db
-from app.domains.rfp.models import RfpGenerationHandoff, RfpSectionDraft, RfpSectionEvaluation, RfpTicket
+from app.domains.access.models import UserAssignment
+from app.domains.rfp.models import RfpGenerationHandoff, RfpParticipant, RfpSectionDraft, RfpSectionEvaluation, RfpTicket
 from app.domains.rfp.service import get_db_engine as _orig_engine
 
 
@@ -29,7 +28,6 @@ def rfp_approval_env(monkeypatch, sqlite_engine):
     monkeypatch.setenv("RFP_GENERATION_MODEL", "test-model")
     monkeypatch.setenv("RFP_GENERATION_API_KEY", "test-key")
     monkeypatch.setenv("RFP_MAX_ITERATIONS", "1")
-    monkeypatch.setenv("RFP_APPROVER_MAP", '{}')
     monkeypatch.setattr("app.domains.rfp.service.get_db_engine", lambda: sqlite_engine)
     from langgraph.checkpoint.memory import MemorySaver
 
@@ -44,7 +42,7 @@ def rfp_approval_env(monkeypatch, sqlite_engine):
     monkeypatch.setattr(gen, "generate_section", fake_generate_section)
 
 
-def _seed_ticket_with_generation(ticket_id, sqlite_engine):
+def _seed_ticket_with_generation(ticket_id, sqlite_engine, user_uuid):
     init_db(bind_engine=sqlite_engine)
     with Session(sqlite_engine) as session:
         ticket = RfpTicket(
@@ -55,6 +53,13 @@ def _seed_ticket_with_generation(ticket_id, sqlite_engine):
             idempotency_key=str(uuid.uuid4()),
         )
         session.add(ticket)
+        session.commit()
+        from sqlmodel import select
+
+        assignment = session.exec(select(UserAssignment).where(UserAssignment.user_uuid == user_uuid)).one()
+        session.add(RfpParticipant(
+            ticket_id=ticket_id, user_uuid=user_uuid, department_id=assignment.department_id
+        ))
         session.commit()
     with Session(sqlite_engine) as session:
         handoff = RfpGenerationHandoff(
@@ -93,9 +98,11 @@ def _seed_ticket_with_generation(ticket_id, sqlite_engine):
         session.commit()
 
 
-def test_start_approval_and_list(client, auth_headers, sqlite_engine):
+def test_start_approval_and_list(client, assigned_admin_headers, sqlite_engine):
+    auth_headers = assigned_admin_headers
+    user_uuid = uuid.UUID(client.get("/auth/me", headers=auth_headers).json()["user"]["uuid"])
     ticket_id = uuid.uuid4()
-    _seed_ticket_with_generation(ticket_id, sqlite_engine)
+    _seed_ticket_with_generation(ticket_id, sqlite_engine, user_uuid)
     res = client.post(f"/rfp-requests/{ticket_id}/approval/start", headers=auth_headers)
     assert res.status_code == 202
     import time
@@ -108,15 +115,16 @@ def test_start_approval_and_list(client, auth_headers, sqlite_engine):
     assert r["ticket_id"] == str(ticket_id)
 
 
-def test_submit_decision_and_final_document(client, auth_headers, sqlite_engine, test_db):
+def test_submit_decision_and_final_document(client, assigned_admin_headers, sqlite_engine, test_db):
+    auth_headers = assigned_admin_headers
+    user_uuid = client.get("/auth/me", headers=auth_headers).json()["user"]["uuid"]
     ticket_id = uuid.uuid4()
-    _seed_ticket_with_generation(ticket_id, sqlite_engine)
-    # create an admin user? Use current auth_headers from fixture (role user). Make approver map include user uuid.
-    # Get current user uuid
-    me = client.get("/auth/me", headers=auth_headers).json()
-    user_uuid = me["user"]["uuid"]
-    os.environ["RFP_APPROVER_MAP"] = '{"marketing": ["%s"]}' % user_uuid
-    # reload map is read at call time, ok
+    _seed_ticket_with_generation(ticket_id, sqlite_engine, uuid.UUID(user_uuid))
+    grant = client.post(
+        "/rfp-requests/approvers", headers=auth_headers,
+        json={"department_id": "marketing", "user_uuid": user_uuid},
+    )
+    assert grant.status_code == 201
 
     res = client.post(f"/rfp-requests/{ticket_id}/approval/start", headers=auth_headers)
     assert res.status_code == 202

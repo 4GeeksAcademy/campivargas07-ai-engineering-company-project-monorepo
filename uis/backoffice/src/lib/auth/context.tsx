@@ -79,7 +79,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = async (data: { email: string; password: string; name?: string; phone?: string; address?: string }) => {
     await authApi.register(data);
-    await login(data.email, data.password);
   };
 
   const logout = () => {
@@ -99,5 +98,10 @@ export function useAuth() {
   if (context === undefined) {
     throw new Error('useAuth must be used within an AuthProvider');
   }
+
   return context;
+}
+
+export function useOptionalAuth() {
+  return useContext(AuthContext);
 }

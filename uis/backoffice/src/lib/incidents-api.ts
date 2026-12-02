@@ -75,6 +75,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
   }
 
   if (!response.ok) {
+    if (response.status === 403) throw new Error("Acceso denegado.");
     const fallback = `Error en la solicitud (${response.status})`;
     const payload = await response.json().catch(() => null) as {
       detail?: string;

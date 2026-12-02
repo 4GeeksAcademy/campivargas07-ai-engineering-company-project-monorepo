@@ -118,6 +118,9 @@ class IngredientEntry(SQLModel, table=True):
         sa_column=Column(types.Uuid, index=True, nullable=False),
         description="Stable UUID of the authenticated TinyDB user who created the movement",
     )
+    department_id: Optional[uuid.UUID] = Field(
+        default=None, foreign_key="access_department.id", index=True,
+    )
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(DateTime(timezone=True), index=True, nullable=False),
@@ -162,6 +165,9 @@ class IngredientExit(SQLModel, table=True):
     user_uuid: uuid.UUID = Field(
         sa_column=Column(types.Uuid, index=True, nullable=False),
         description="Stable UUID of the authenticated TinyDB user who created the movement",
+    )
+    department_id: Optional[uuid.UUID] = Field(
+        default=None, foreign_key="access_department.id", index=True,
     )
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),

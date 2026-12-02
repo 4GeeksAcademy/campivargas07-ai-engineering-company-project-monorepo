@@ -23,13 +23,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def create_session(user_id: str, location_id: str) -> dict[str, Any]:
+def create_session(
+    user_id: str, location_id: str, department_id: str, role_id: str, role_rank: int
+) -> dict[str, Any]:
     session_id = f"chat-{uuid.uuid4().hex[:12]}"
     record = {
         "session_id": session_id,
         "agent_id": "manager_support",
         "user_id": user_id,
         "location_id": location_id,
+        "department_id": department_id,
+        "role_id": role_id,
+        "role_rank": role_rank,
         "status": "active",
         "created_at": _now(),
     }

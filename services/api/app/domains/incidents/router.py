@@ -12,8 +12,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 from typing import Optional
+from uuid import UUID
+from sqlmodel import Session
 
-from app.domains.auth.dependencies import get_current_user
+from app.database import get_db
+from app.domains.access.models import Department
+from app.domains.access.policy import AccessContext, require_capability, require_department
+from fastapi import HTTPException
 
 from .constants import BRANCH_LABELS, CATEGORY_LABELS, ORIGIN_LABELS, STATUS_LABELS
 from .errors import (
@@ -37,6 +42,16 @@ from .schemas import (
 from .service import IncidentService
 
 router = APIRouter(prefix="/api/incidents", tags=["incidents"])
+read_access = require_capability(1)
+update_access = require_capability(2)
+
+
+def _check_incident_scope(context: AccessContext, department_id: str | None) -> None:
+    try:
+        resolved = UUID(department_id) if department_id else None
+    except ValueError:
+        resolved = None
+    require_department(context, resolved)
 
 # Service singleton (per-process)
 _service: IncidentService | None = None
@@ -56,16 +71,22 @@ def _get_service() -> IncidentService:
 @router.post("", response_model=IncidentResponse, status_code=201)
 async def create_incident(
     body: IncidentCreateRequest,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
+    db: Session = Depends(get_db),
     service: IncidentService = Depends(_get_service),
 ) -> IncidentResponse:
     """Create a new incident. Status is always 'open' initially."""
+    department_id = body.department_id or context.department_id
+    require_department(context, department_id)
+    if db.get(Department, department_id) is None:
+        raise HTTPException(status_code=404, detail="Department not found")
     incident = service.create_incident(
         title=body.title,
         description=body.description,
         category=body.category,
         branch=body.branch,
         origin="api",
+        department_id=str(department_id),
     )
     return IncidentResponse(**incident.to_response_dict())
 
@@ -76,11 +97,11 @@ async def create_incident(
 
 @router.get("/summary", response_model=IncidentSummaryResponse)
 async def get_incidents_summary(
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
     service: IncidentService = Depends(_get_service),
 ) -> IncidentSummaryResponse:
     """Return aggregate counts by status, category, branch, origin."""
-    raw = service.get_summary()
+    raw = service.get_summary(department_id=str(context.department_id) if context.rank < 3 else None)
 
     by_status = [
         IncidentSummaryByStatus(
@@ -133,7 +154,7 @@ async def list_incidents(
     status: Optional[str] = Query(None, description="Filter by status"),
     category: Optional[str] = Query(None, description="Filter by category"),
     branch: Optional[str] = Query(None, description="Filter by branch"),
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
     service: IncidentService = Depends(_get_service),
 ) -> list[IncidentResponse]:
     """List all incidents with optional filters."""
@@ -141,6 +162,7 @@ async def list_incidents(
         status=status,
         category=category,
         branch=branch,
+        department_id=str(context.department_id) if context.rank < 3 else None,
     )
     return [IncidentResponse(**i.to_response_dict()) for i in incidents]
 
@@ -152,11 +174,12 @@ async def list_incidents(
 @router.get("/{incident_id}", response_model=IncidentResponse)
 async def get_incident(
     incident_id: str,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
     service: IncidentService = Depends(_get_service),
 ) -> IncidentResponse:
     """Get a single incident by ID."""
     incident = service.get_incident(incident_id)
+    _check_incident_scope(context, incident.department_id)
     return IncidentResponse(**incident.to_response_dict())
 
 
@@ -168,9 +191,11 @@ async def get_incident(
 async def update_incident_status(
     incident_id: str,
     body: IncidentStatusUpdateRequest,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(update_access),
     service: IncidentService = Depends(_get_service),
 ) -> IncidentResponse:
     """Transition an incident to a new status."""
+    existing = service.get_incident(incident_id)
+    _check_incident_scope(context, existing.department_id)
     incident = service.update_status(incident_id, body.status)
     return IncidentResponse(**incident.to_response_dict())

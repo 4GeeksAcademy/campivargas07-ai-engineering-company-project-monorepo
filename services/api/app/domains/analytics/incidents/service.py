@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import OrderedDict
 
 from app.domains.analytics.incidents.analysis import (
     AnalysisResult,
@@ -25,13 +26,13 @@ class StoredAnalysis:
     payload: IncidentAnalysisResponse
 
 
-_latest_analysis: StoredAnalysis | None = None
+_latest_analyses: OrderedDict[str, StoredAnalysis] = OrderedDict()
 
 
-def analyze_incidents_csv(csv_text: str, file_name: str) -> IncidentAnalysisResponse:
+def analyze_incidents_csv(csv_text: str, file_name: str, owner_key: str = "legacy") -> IncidentAnalysisResponse:
     result = analyze_csv_text(csv_text)
     payload = build_response(result, file_name)
-    store_latest_analysis(file_name, result, payload)
+    store_latest_analysis(file_name, result, payload, owner_key)
     return payload
 
 
@@ -88,17 +89,19 @@ def build_response(result: AnalysisResult, file_name: str) -> IncidentAnalysisRe
     )
 
 
-def store_latest_analysis(file_name: str, result: AnalysisResult, payload: IncidentAnalysisResponse) -> None:
-    global _latest_analysis
+def store_latest_analysis(file_name: str, result: AnalysisResult, payload: IncidentAnalysisResponse, owner_key: str = "legacy") -> None:
     export_lines = ["metric,value,percentage"]
     for row in export_rows(result):
         export_lines.append(f"{row['metric']},{row['value']},{row['percentage']}")
-    _latest_analysis = StoredAnalysis(
+    _latest_analyses[owner_key] = StoredAnalysis(
         file_name=file_name,
         csv_content="\n".join(export_lines) + "\n",
         payload=payload,
     )
+    _latest_analyses.move_to_end(owner_key)
+    if len(_latest_analyses) > 128:
+        _latest_analyses.popitem(last=False)
 
 
-def get_latest_analysis() -> StoredAnalysis | None:
-    return _latest_analysis
+def get_latest_analysis(owner_key: str = "legacy") -> StoredAnalysis | None:
+    return _latest_analyses.get(owner_key)

@@ -34,6 +34,18 @@ class RfpTicket(SQLModel, table=True):
     idempotency_key: str = Field(nullable=False, unique=True, index=True)
 
 
+class RfpParticipant(SQLModel, table=True):
+    __tablename__ = "rfp_participant"
+    __table_args__ = (
+        UniqueConstraint("ticket_id", "user_uuid", name="uq_rfp_participant_user"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    ticket_id: uuid.UUID = Field(foreign_key="rfp_ticket.id", nullable=False, index=True)
+    user_uuid: uuid.UUID = Field(nullable=False, index=True)
+    department_id: uuid.UUID = Field(foreign_key="access_department.id", nullable=False)
+
+
 class RfpMetadata(SQLModel, table=True):
     __tablename__ = "rfp_metadata"
 
@@ -268,5 +280,6 @@ class RfpDepartmentApprover(SQLModel, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True, index=True)
     department_id: str = Field(nullable=False, index=True)
     user_uuid: str = Field(nullable=False, index=True)
+    access_department_id: Optional[uuid.UUID] = Field(default=None, foreign_key="access_department.id")
     responsible_name: str = Field(default="", nullable=False)
     created_at: datetime = Field(default_factory=_now, nullable=False)

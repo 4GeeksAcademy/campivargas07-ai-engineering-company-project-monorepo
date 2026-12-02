@@ -22,6 +22,7 @@ type Props = {
   error: string | null;
   onTransition: (id: string, status: IncidentStatus) => Promise<boolean>;
   onRefresh: () => void;
+  canUpdate: boolean;
 };
 
 const STATUS_OPTIONS: [IncidentStatus, string][] = [
@@ -31,7 +32,7 @@ const STATUS_OPTIONS: [IncidentStatus, string][] = [
   ['discarded', 'Descartado'],
 ];
 
-export function IncidentList({ incidents, loading, error, onTransition, onRefresh }: Props) {
+export function IncidentList({ incidents, loading, error, onTransition, onRefresh, canUpdate }: Props) {
   const [filterStatus, setFilterStatus] = useState<string>('');
   const [filterCategory, setFilterCategory] = useState<string>('');
   const [filterBranch, setFilterBranch] = useState<string>('');
@@ -126,7 +127,7 @@ export function IncidentList({ incidents, loading, error, onTransition, onRefres
                 <span>Origen: {inc.origin}</span>
               </div>
 
-              {transitions.length > 0 && (
+              {canUpdate && transitions.length > 0 && (
                 <div className={styles.actions}>
                   {transitions.map((target) => (
                     <button

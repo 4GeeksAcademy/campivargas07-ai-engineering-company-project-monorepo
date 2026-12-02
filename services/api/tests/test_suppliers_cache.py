@@ -26,6 +26,11 @@ from fastapi.testclient import TestClient
 from app.common.cache import TTLCache, build_key, normalize_filter
 from app.domains.procurement.suppliers import router as suppliers_router_module
 
+
+@pytest.fixture
+def auth_headers(assigned_admin_headers):
+    return assigned_admin_headers
+
 # ── Helpers ──────────────────────────────────────────────────
 
 
@@ -283,8 +288,8 @@ def test_inflight_list_read_cannot_repopulate_after_mutation(client: TestClient,
     continue_service = threading.Event()
     original_get_all = suppliers_router_module.service.get_all_suppliers
 
-    def paused_get_all(*, country=None, category=None):
-        result = original_get_all(country=country, category=category)
+    def paused_get_all(*, country=None, category=None, department_id=None):
+        result = original_get_all(country=country, category=category, department_id=department_id)
         entered_service.set()
         assert continue_service.wait(timeout=5)
         return result
