@@ -1,5 +1,5 @@
 """
-test_register.py — Tests for user registration (POST /users)
+test_register.py — Tests for public registration requests (POST /auth/register)
 
 Verifies successful creation, optional profile linking, duplicate conflict,
 password hashing in persistence, validation bounds, and admin role assignment behavior.
@@ -25,11 +25,11 @@ def test_register_user_success_with_full_profile(
         "address": "Carrera 7 # 72-41, Bogotá",
     }
 
-    response = client.post("/users", json=payload)
+    response = client.post("/auth/register", json=payload)
     assert response.status_code == 201
     data = response.json()
 
-    assert data["detail"] == "User registered successfully"
+    assert data["detail"] == "Registration pending administrator approval"
     assert set(data) == {"detail", "id"}
 
     # Verify TinyDB persistence
@@ -38,6 +38,7 @@ def test_register_user_success_with_full_profile(
     assert user_doc is not None
     assert user_doc["email"] == "carlos.gerente@brasaland.com"
     assert user_doc["role"] == "user"
+    assert user_doc["is_active"] is False
     # Password must be stored as a hash, not plain text
     assert user_doc["hashed_password"] != "Password123!"
     assert verify_password("Password123!", user_doc["hashed_password"]) is True
@@ -60,11 +61,11 @@ def test_register_user_success_with_empty_optional_fields(
         "password": "Minimo6Chars",
     }
 
-    response = client.post("/users", json=payload)
+    response = client.post("/auth/register", json=payload)
     assert response.status_code == 201
     data = response.json()
 
-    assert data["detail"] == "User registered successfully"
+    assert data["detail"] == "Registration pending administrator approval"
     assert set(data) == {"detail", "id"}
     user_doc = test_db.table("users").get(doc_id=int(data["id"]))
     assert user_doc["role"] == "user"
@@ -84,7 +85,7 @@ def test_register_duplicate_email_returns_409_conflict(
         "email": "duplicado@brasaland.com",
         "password": "NuevaPassword123",
     }
-    response = client.post("/users", json=payload)
+    response = client.post("/auth/register", json=payload)
     assert response.status_code == 409
     assert "already exists" in response.json()["detail"]
 
@@ -95,7 +96,7 @@ def test_register_password_too_short_returns_422(client: TestClient) -> None:
         "email": "corto@brasaland.com",
         "password": "12345",  # 5 chars
     }
-    response = client.post("/users", json=payload)
+    response = client.post("/auth/register", json=payload)
     assert response.status_code == 422
 
 
@@ -108,7 +109,7 @@ def test_register_rejects_public_role_assignment(
         "password": "AdminPassword123",
         "role": "admin",
     }
-    response = client.post("/users", json=payload)
+    response = client.post("/auth/register", json=payload)
     assert response.status_code == 422
     assert test_db.table("users").get(Query().email == payload["email"]) is None
 
@@ -117,12 +118,13 @@ def test_public_registration_assigns_user_role_on_server(
     client: TestClient, test_db: TinyDB
 ) -> None:
     response = client.post(
-        "/users",
+        "/auth/register",
         json={"email": "publico@brasaland.com", "password": "Password123"},
     )
 
     assert response.status_code == 201
     user = test_db.table("users").get(Query().email == "publico@brasaland.com")
     assert user["role"] == "user"
+    assert user["is_active"] is False
     assert "email" not in response.json()
 

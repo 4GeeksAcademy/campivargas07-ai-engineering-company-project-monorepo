@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 
 from fastapi.testclient import TestClient
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "services" / "api"))
@@ -10,6 +11,11 @@ from app.main import app
 from app.domains.analytics.incidents import service as incidents_service
 
 FIXTURE = REPO_ROOT / "docs" / "incidents-brasaland.csv"
+
+
+@pytest.fixture
+def auth_headers(assigned_admin_headers):
+    return assigned_admin_headers
 
 
 def test_analyze_fixture_returns_expected_totals(
@@ -33,7 +39,7 @@ def test_analyze_fixture_returns_expected_totals(
 def test_export_requires_previous_analysis(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
-    incidents_service._latest_analysis = None
+    incidents_service._latest_analyses.clear()
     response = client.get("/api/incidents/results/export", headers=auth_headers)
 
     assert response.status_code == 404

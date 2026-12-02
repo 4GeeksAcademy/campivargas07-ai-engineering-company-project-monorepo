@@ -4,7 +4,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -12,6 +12,8 @@ from app.common.timing import RequestTimingMiddleware
 from app.database import backfill_users_uuid, init_db
 from app.domains.analytics.incidents.router import router as analytics_incidents_router
 from app.domains.auth.router import router as auth_router
+from app.domains.access.policy import access_context
+from app.domains.access.router import router as access_router
 from app.domains.incidents.errors import register_incident_error_handlers
 from app.domains.incidents.router import router as incidents_router
 from app.domains.operations.inventory.router import router as inventory_router
@@ -121,16 +123,17 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 # Domain Routers
 app.include_router(auth_router)
+app.include_router(access_router)
 app.include_router(users_router)
 app.include_router(profiles_router)
 app.include_router(suppliers_router)
 app.include_router(analytics_incidents_router)
 app.include_router(incidents_router)
-app.include_router(inventory_router)
+app.include_router(inventory_router, dependencies=[Depends(access_context)])
 app.include_router(telemetry_router)
-app.include_router(knowledge_router)
-app.include_router(agent_router)
-app.include_router(rfp_router)
+app.include_router(knowledge_router, dependencies=[Depends(access_context)])
+app.include_router(agent_router, dependencies=[Depends(access_context)])
+app.include_router(rfp_router, dependencies=[Depends(access_context)])
 app.include_router(chat_router)
 
 

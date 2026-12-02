@@ -1,4 +1,4 @@
-"""Unit tests for the backend client: hard method policy + service token.
+"""Unit tests for the backend client: hard method policy and delegation.
 
 These prove the network-level layer of the read-only inventory design: write
 attempts are rejected BEFORE any HTTP request exists.
@@ -6,30 +6,30 @@ attempts are rejected BEFORE any HTTP request exists.
 
 from __future__ import annotations
 
-import json
-import time
-
 import httpx
-import jwt as pyjwt
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 
 from brasaland_mcp.backend import (
     BackendAuthError,
     BackendTimeout,
     BackendUnavailable,
     BrasalandBackend,
-    ServiceTokenAuthenticator,
     WriteNotAllowedError,
+    delegated_user_token,
 )
+
+
+@pytest.fixture(autouse=True)
+def delegated_identity():
+    marker = delegated_user_token.set("test-user-jwt")
+    yield
+    delegated_user_token.reset(marker)
 
 
 def _backend_with(handler, **kwargs) -> BrasalandBackend:
     return BrasalandBackend(
         "http://backend.test",
         transport=httpx.MockTransport(handler),
-        token_provider=lambda: "token",
         **kwargs,
     )
 
@@ -66,6 +66,8 @@ def test_disallowed_routes_rejected():
         backend.request("DELETE", "/api/incidents/3f2a9c1b4d5e")
     with pytest.raises(WriteNotAllowedError):
         backend.request("GET", "/auth/me")
+    with pytest.raises(WriteNotAllowedError):
+        backend.request("POST", "/auth/login")
 
 
 def test_timeout_maps_to_backend_timeout():
@@ -86,81 +88,23 @@ def test_connect_error_maps_to_backend_unavailable():
         backend.request("GET", "/api/incidents")
 
 
-# ---------------------------------------------------------------------------
-# ServiceTokenAuthenticator: real login flow, cache and 401 retry
-# ---------------------------------------------------------------------------
-
-
-def _service_jwt(ttl: int = 600) -> str:
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    pem = key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    )
-    now = int(time.time())
-    return pyjwt.encode({"sub": "1", "exp": now + ttl, "iat": now}, pem, algorithm="RS256")
-
-
-def test_service_login_and_cache():
-    calls = {"login": 0, "api": 0}
-    token = _service_jwt()
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/login":
-            calls["login"] += 1
-            body = json.loads(request.content)
-            assert body == {"email": "mcp-service@brasaland.test", "password": "secret"}
-            return httpx.Response(200, json={"access_token": token})
-        calls["api"] += 1
-        assert request.headers["authorization"] == f"Bearer {token}"
-        return httpx.Response(200, json=[])
-
-    backend = BrasalandBackend(
-        "http://backend.test",
-        email="mcp-service@brasaland.test",
-        password="secret",
-        transport=httpx.MockTransport(handler),
-    )
-    backend.request("GET", "/api/incidents")
-    backend.request("GET", "/api/incidents")
-    assert calls == {"login": 1, "api": 2}  # token cached, single login
-
-
-def test_service_token_relogin_on_401():
-    state = {"logins": 0, "api_calls": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/login":
-            state["logins"] += 1
-            return httpx.Response(200, json={"access_token": _service_jwt()})
-        state["api_calls"] += 1
-        if state["api_calls"] == 1:
-            return httpx.Response(401, json={"detail": "expired"})
-        return httpx.Response(200, json={"ok": True})
-
-    backend = BrasalandBackend(
-        "http://backend.test",
-        email="mcp-service@brasaland.test",
-        password="secret",
-        transport=httpx.MockTransport(handler),
-    )
-    response = backend.request("GET", "/api/incidents")
-    assert response.ok
-    assert state == {"logins": 2, "api_calls": 2}  # single retry after re-login
-
-
-def test_service_login_rejected_raises_auth_error():
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/auth/login":
-            return httpx.Response(401, json={"detail": "Incorrect email or password"})
-        return httpx.Response(200, json=[])
-
-    backend = BrasalandBackend(
-        "http://backend.test",
-        email="mcp-service@brasaland.test",
-        password="bad",
-        transport=httpx.MockTransport(handler),
-    )
+def test_missing_delegation_fails_without_backend_request():
+    requests = []
+    backend = _backend_with(lambda request: requests.append(request))
+    delegated_user_token.set(None)
     with pytest.raises(BackendAuthError):
         backend.request("GET", "/api/incidents")
+    assert requests == []
+
+
+def test_delegated_token_is_forwarded_without_service_retry():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(401, json={"detail": "expired"})
+
+    backend = _backend_with(handler)
+    assert backend.request("GET", "/api/incidents").status_code == 401
+    assert len(requests) == 1
+    assert requests[0].headers["authorization"] == "Bearer test-user-jwt"

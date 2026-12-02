@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
 from tinydb import TinyDB
 
+from app.domains.access.models import Department, Role, UserAssignment
+from app.domains.auth.service import create_access_token
 from app.domains.incidents.persistence import IncidentRepository
 from app.domains.incidents.router import _get_service
 from app.domains.incidents.service import IncidentService
@@ -20,6 +23,19 @@ SAMPLE_INCIDENT = {
     "category": "EQUIPMENT",
     "branch": "COL-06",
 }
+
+
+@pytest.fixture
+def auth_headers(create_test_user, db_session):
+    user = create_test_user()
+    role = Role(code="supervisor", name="Supervisor", rank=2)
+    department = Department(code="restaurant_operations", name="Restaurant Operations")
+    db_session.add_all([role, department])
+    db_session.commit()
+    db_session.add(UserAssignment(user_uuid=UUID(user["uuid"]), role_id=role.id, department_id=department.id))
+    db_session.commit()
+    token = create_access_token(data={"sub": str(user.doc_id)})
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture(autouse=True)

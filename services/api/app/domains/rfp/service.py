@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -11,13 +12,16 @@ from typing import Any, Optional
 from sqlmodel import Session
 
 from app.database import get_db_engine
+from app.domains.access.policy import AccessContext
 from app.domains.rfp.errors import RfpNotFoundError
+from app.domains.rfp.job_access import RfpJobRevoked, RfpJobSession, report_revoked_job
 from app.domains.rfp.models import (
     RfpClassification,
     RfpDepartmentAspect,
     RfpDepartmentContact,
     RfpHandoff,
     RfpMetadata,
+    RfpParticipant,
     RfpReadabilityMetrics,
     RfpSynthesis,
     RfpTicket,
@@ -25,6 +29,7 @@ from app.domains.rfp.models import (
 from app.domains.rfp.repository import RfpRepository
 
 RAW_DIR = Path(os.environ.get("RFP_RAW_DIR", str(Path(__file__).resolve().parents[5] / "data" / "raw")))
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -42,7 +47,8 @@ def create_ticket(
     session: Session,
     filename: str,
     content: bytes,
-    submitted_by_uuid: Optional[uuid.UUID],
+    submitted_by_uuid: uuid.UUID,
+    department_id: uuid.UUID,
     idempotency_key: str,
 ) -> RfpTicket:
     repo = RfpRepository(session)
@@ -64,7 +70,12 @@ def create_ticket(
         submitted_by_uuid=submitted_by_uuid,
         idempotency_key=idempotency_key,
     )
-    return repo.create_ticket(ticket)
+    participant = RfpParticipant(
+        ticket_id=ticket_id,
+        user_uuid=submitted_by_uuid,
+        department_id=department_id,
+    )
+    return repo.create_ticket(ticket, participant)
 
 
 def get_ticket(session: Session, ticket_id: uuid.UUID) -> RfpTicket:
@@ -75,13 +86,17 @@ def get_ticket(session: Session, ticket_id: uuid.UUID) -> RfpTicket:
     return ticket
 
 
-def process_rfp_ticket(ticket_id: uuid.UUID) -> None:
+@report_revoked_job
+def process_rfp_ticket(ticket_id: uuid.UUID, token: str, context: AccessContext) -> None:
     """Background job: runs the full intake pipeline for a ticket."""
     try:
         engine = get_db_engine()
     except RuntimeError:
+        logger.exception("RFP intake database is unavailable")
         return
-    with Session(engine) as session:
+    with RfpJobSession(engine, token, context, ticket_id, 1) as session:
+        session.authorize()
+        session.rollback()
         repo = RfpRepository(session)
         ticket = repo.get_ticket(ticket_id)
         if ticket is None:
@@ -217,6 +232,8 @@ def process_rfp_ticket(ticket_id: uuid.UUID) -> None:
             ticket.failed_at = _now()
             repo.update_ticket(ticket)
 
+        except RfpJobRevoked:
+            raise
         except Exception as exc:  # noqa: BLE001
             from data.process.rfp import RfpBlockedError
 
@@ -289,12 +306,16 @@ def _group_aspects(session, ticket_id):
     return grouped
 
 
-def process_rfp_generation(ticket_id):
+@report_revoked_job
+def process_rfp_generation(ticket_id: uuid.UUID, token: str, context: AccessContext) -> None:
     try:
         engine = get_db_engine()
     except RuntimeError:
+        logger.exception("RFP generation database is unavailable")
         return
-    with Session(engine) as session:
+    with RfpJobSession(engine, token, context, ticket_id, 2) as session:
+        session.authorize()
+        session.rollback()
         repo = RfpRepository(session)
         ticket = repo.get_ticket(ticket_id)
         if ticket is None:
@@ -443,6 +464,8 @@ def process_rfp_generation(ticket_id):
             ticket.error_detail = None
             repo.update_ticket(ticket)
 
+        except RfpJobRevoked:
+            raise
         except Exception as exc:  # noqa: BLE001
             code = "processing_failed"
             run.status = "failed"
@@ -457,7 +480,6 @@ def process_rfp_generation(ticket_id):
 
 # ---------- Parte 3: aprobación humana ----------
 
-import json as _json
 import os as _os
 from pathlib import Path as _Path
 
@@ -484,32 +506,17 @@ def init_rfp_checkpoints() -> None:
             saver.setup()
 
 
-def _approver_map() -> dict[str, list[str]]:
-    raw = _os.getenv("RFP_APPROVER_MAP", "").strip()
-    if not raw:
-        return {}
-    try:
-        data = _json.loads(raw)
-        if isinstance(data, dict):
-            return {str(k): [str(x) for x in (v or [])] for k, v in data.items()}
-    except _json.JSONDecodeError:
-        pass
-    return {}
-
-
 def is_authorized_approver(current_user: dict, department_id: str, session=None) -> bool:
-    if str(current_user.get("role", "")).lower() == "admin":
-        return True
-    user_uuid = str(current_user.get("uuid", ""))
-    allowed = list(_approver_map().get(department_id, []))
-    if session is not None:
-        try:
-            repo = RfpRepository(session)
-            for row in repo.list_department_approvers(department_id):
-                allowed.append(str(row.user_uuid))
-        except Exception:  # noqa: BLE001
-            pass
-    return user_uuid in allowed
+    from app.domains.access.policy import access_context
+
+    context = access_context(current_user)
+    if context.rank < 2 or session is None:
+        return False
+    return any(
+        row.user_uuid == str(context.user_uuid)
+        and row.access_department_id == context.department_id
+        for row in RfpRepository(session).list_department_approvers(department_id)
+    )
 
 
 def start_rfp_approval(session, ticket_id: uuid.UUID) -> tuple[RfpTicket, "RfpApprovalRun"]:
@@ -598,12 +605,16 @@ def _load_approval_state(session, ticket_id: uuid.UUID):
     return ticket, run, active, metadata, aspects_by_department, drafts, versions, evaluations, requires_ceo, global_compliance, open_questions, gen_handoff
 
 
-def process_rfp_approval(ticket_id: uuid.UUID) -> None:
+@report_revoked_job
+def process_rfp_approval(ticket_id: uuid.UUID, token: str, context: AccessContext) -> None:
     try:
         engine = get_db_engine()
     except RuntimeError:
+        logger.exception("RFP approval database is unavailable")
         return
-    with Session(engine) as session:
+    with RfpJobSession(engine, token, context, ticket_id, 2) as session:
+        session.authorize()
+        session.rollback()
         ticket, run, active, metadata, aspects, drafts, versions, evaluations, requires_ceo, global_compliance, open_questions, gen_handoff = _load_approval_state(session, ticket_id)
         if ticket is None or run is None:
             return
@@ -748,6 +759,8 @@ def process_rfp_approval(ticket_id: uuid.UUID) -> None:
             ticket.status = "esperando_aprobación"
             repo.update_ticket(ticket)
 
+        except RfpJobRevoked:
+            raise
         except Exception as exc:  # noqa: BLE001
             run.status = "failed"
             run.error_code = "processing_failed"
@@ -940,14 +953,27 @@ def submit_approval_decision(
 
 
 def assign_department_approver(session, department_id: str, user_uuid: str, responsible_name: str, current_user: dict):
+    from sqlmodel import select
+
+    from app.domains.access.models import UserAssignment
     if str(current_user.get("role", "")).lower() != "admin":
         raise ValueError("Only admins can assign approvers.")
     from app.domains.rfp.models import RfpDepartmentApprover
 
+    try:
+        normalized_uuid = uuid.UUID(user_uuid)
+    except ValueError as exc:
+        raise ValueError("Invalid user UUID.") from exc
+    assignment = session.exec(
+        select(UserAssignment).where(UserAssignment.user_uuid == normalized_uuid)
+    ).first()
+    if assignment is None:
+        raise ValueError("User has no assignment.")
     repo = RfpRepository(session)
     row = RfpDepartmentApprover(
         department_id=department_id,
-        user_uuid=user_uuid,
+        user_uuid=str(normalized_uuid),
+        access_department_id=assignment.department_id,
         responsible_name=responsible_name,
     )
     return repo.save_department_approver(row)

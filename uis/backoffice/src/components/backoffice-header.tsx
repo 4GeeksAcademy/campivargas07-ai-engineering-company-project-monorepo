@@ -1,7 +1,8 @@
 import Link from "next/link";
+import { AdminNavLink } from "./admin-nav-link";
 
 type BackofficeHeaderProps = {
-  activeView: "overview" | "incidents" | "inventory" | "suppliers" | "profile" | "knowledge" | "chat" | "rfp" | "rfp-approval";
+  activeView: "overview" | "incidents" | "inventory" | "suppliers" | "profile" | "knowledge" | "chat" | "rfp" | "rfp-approval" | "admin";
   badge: string;
 };
 
@@ -42,6 +43,7 @@ export function BackofficeHeader({ activeView, badge }: BackofficeHeaderProps) {
           <Link className={activeView === "rfp-approval" ? "nav-link nav-link-active" : "nav-link"} href="/backoffice/rfp-approval">
             Aprobaciones RFP
           </Link>
+          <AdminNavLink active={activeView === "admin"} />
           <Link className={activeView === "profile" ? "nav-link nav-link-active" : "nav-link"} href="/account/profile">
             Cuenta
           </Link>

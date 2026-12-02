@@ -13,6 +13,7 @@ from .models import (
     RfpDepartmentContact,
     RfpHandoff,
     RfpMetadata,
+    RfpParticipant,
     RfpReadabilityMetrics,
     RfpSynthesis,
     RfpTicket,
@@ -23,8 +24,10 @@ class RfpRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def create_ticket(self, ticket: RfpTicket) -> RfpTicket:
+    def create_ticket(self, ticket: RfpTicket, participant: RfpParticipant) -> RfpTicket:
         self.session.add(ticket)
+        self.session.flush()
+        self.session.add(participant)
         self.session.commit()
         self.session.refresh(ticket)
         return ticket
@@ -359,6 +362,11 @@ class RfpRepository:
             )
         ).first()
         if existing is not None:
+            existing.access_department_id = approver.access_department_id
+            existing.responsible_name = approver.responsible_name
+            self.session.add(existing)
+            self.session.commit()
+            self.session.refresh(existing)
             return existing
         self.session.add(approver)
         self.session.commit()

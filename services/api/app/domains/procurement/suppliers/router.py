@@ -23,11 +23,15 @@ import logging
 _supplier_audit_logger = logging.getLogger("brasaland.supplier_audit")
 
 from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlmodel import Session
 
+from app.database import get_db
 from app.common.cache import TTLCache, build_key, normalize_filter
-from app.domains.auth.dependencies import get_current_user
+from app.domains.access.models import Department
+from app.domains.access.policy import AccessContext, check_capability, require_capability, require_department
 
 from .schemas import (
     DeleteResponse,
@@ -43,6 +47,25 @@ from . import confirmation
 from . import service
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
+read_access = require_capability(1)
+update_access = require_capability(2)
+admin_access = require_capability(3)
+
+
+def _check_scope(context: AccessContext, supplier: SupplierResponse) -> None:
+    try:
+        department_id = UUID(supplier.department_id) if supplier.department_id else None
+    except ValueError:
+        department_id = None
+    require_department(context, department_id)
+
+
+def _get_scoped(supplier_id: str, context: AccessContext) -> SupplierResponse:
+    supplier = service.get_supplier_by_id(supplier_id)
+    if supplier is None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    _check_scope(context, supplier)
+    return supplier
 
 # ── Cache wiring ─────────────────────────────────────────────
 # One process-local cache instance; injected clock defaults to time.monotonic.
@@ -68,10 +91,15 @@ def _invalidate_all() -> None:
 @router.post("", response_model=SupplierResponse, status_code=201)
 def create_supplier(
     data: SupplierCreate,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
+    db: Session = Depends(get_db),
 ) -> SupplierResponse:
     """Register a new supplier. Returns the created supplier with its ID."""
-    created = service.create_supplier(data)
+    department_id = data.department_id or context.department_id
+    require_department(context, department_id)
+    if db.get(Department, department_id) is None:
+        raise HTTPException(status_code=404, detail="Department not found")
+    created = service.create_supplier(data, department_id=str(department_id))
     _invalidate_all()
     return created
 
@@ -81,6 +109,7 @@ def create_supplier(
 def list_suppliers(
     country: Optional[str] = Query(None, description="Filter by country"),
     category: Optional[str] = Query(None, description="Filter by product category"),
+    context: AccessContext = Depends(read_access),
 ) -> SupplierListResponse:
     """List all suppliers with optional country and category filters (cached, TTL 60s)."""
     # Keep the cache key semantically identical to TinyDB filtering: the
@@ -90,11 +119,15 @@ def list_suppliers(
         LIST_KEY_PREFIX,
         f"country={normalize_filter(country)}",
         f"category={normalize_filter(category)}",
+        f"department={context.department_id if context.rank < 3 else 'all'}",
     )
     hit, cached = cache.get(key)
     if hit:
         return cached
-    suppliers = service.get_all_suppliers(country=country, category=category)
+    suppliers = service.get_all_suppliers(
+        country=country, category=category,
+        department_id=str(context.department_id) if context.rank < 3 else None,
+    )
     response = SupplierListResponse(suppliers=suppliers, total=len(suppliers))
     cache.set_if_generation(
         key,
@@ -108,17 +141,15 @@ def list_suppliers(
 
 # ── GET /api/suppliers/{id} ──────────────────────────────────
 @router.get("/{supplier_id}", response_model=SupplierResponse)
-def get_supplier(supplier_id: str) -> SupplierResponse:
+def get_supplier(supplier_id: str, context: AccessContext = Depends(read_access)) -> SupplierResponse:
     """Get a single supplier by ID (cached, TTL 120s). 404s are never cached."""
     key = build_key(DETAIL_KEY_PREFIX, f"id={supplier_id}")
     generation = cache.generation("suppliers:")
     hit, cached = cache.get(key)
     if hit:
+        _check_scope(context, cached)
         return cached
-    supplier = service.get_supplier_by_id(supplier_id)
-    if supplier is None:
-        # Important: raise BEFORE caching — negative responses are not stored.
-        raise HTTPException(status_code=404, detail="Supplier not found")
+    supplier = _get_scoped(supplier_id, context)
     cache.set_if_generation(
         key,
         supplier,
@@ -134,9 +165,10 @@ def get_supplier(supplier_id: str) -> SupplierResponse:
 def update_supplier_rate(
     supplier_id: str,
     data: SupplierRateUpdate,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(update_access),
 ) -> SupplierResponse:
     """Update the tariff (montoMinimoOrden) and record the change timestamp."""
+    _get_scoped(supplier_id, context)
     supplier = service.update_rate(supplier_id, data)
     if supplier is None:
         raise HTTPException(status_code=404, detail="Supplier not found")
@@ -149,30 +181,30 @@ def update_supplier_rate(
 def confirm_supplier_action(
     supplier_id: str,
     body: SupplierConfirmationRequest,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
 ) -> SupplierConfirmationResponse:
     """Create a short-lived, single-use confirmation for an irreversible supplier action."""
     from .schemas import SupplierStatus
 
     if body.action == "status_change":
+        check_capability(context, 2)
         if body.status is None:
             raise HTTPException(status_code=422, detail="status requerido para status_change.")
         params = {"status": body.status.value}
     elif body.action == "delete":
+        check_capability(context, 3)
         params = {}
     else:
         raise HTTPException(status_code=422, detail="Acción no soportada.")
 
     # Ensure supplier exists.
-    existing = service.get_supplier_by_id(supplier_id)
-    if existing is None:
-        raise HTTPException(status_code=404, detail="Supplier not found")
+    _get_scoped(supplier_id, context)
 
     result = confirmation.create_confirmation(
         supplier_id=supplier_id,
         action=body.action,
         params=params,
-        actor_uuid=str(current_user.get("uuid")),
+        actor_uuid=str(context.user_uuid),
     )
     return SupplierConfirmationResponse(
         confirmation_id=result["confirmation_id"],
@@ -185,9 +217,10 @@ def confirm_supplier_action(
 def update_supplier_status(
     supplier_id: str,
     data: SupplierStatusUpdate,
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(update_access),
 ) -> SupplierResponse:
     """Activate or suspend a supplier. Requires a valid human confirmation."""
+    _get_scoped(supplier_id, context)
     if not data.confirmation_id:
         raise HTTPException(status_code=403, detail="Confirmación humana requerida.")
     ok = confirmation.validate_and_consume(
@@ -195,7 +228,7 @@ def update_supplier_status(
         supplier_id=supplier_id,
         action="status_change",
         params={"status": data.status.value},
-        actor_uuid=str(current_user.get("uuid")),
+        actor_uuid=str(context.user_uuid),
     )
     if not ok:
         raise HTTPException(status_code=403, detail="Confirmación inválida, expirada o reutilizada.")
@@ -205,7 +238,7 @@ def update_supplier_status(
         raise HTTPException(status_code=404, detail="Supplier not found")
     _supplier_audit_logger.info(
         "action=supplier_status_change actor=%s supplier_id=%s new_status=%s confirmed=true",
-        current_user.get("uuid"),
+        context.user_uuid,
         supplier_id,
         data.status.value,
     )
@@ -218,9 +251,10 @@ def update_supplier_status(
 def delete_supplier(
     supplier_id: str,
     confirmation_id: Optional[str] = Query(default=None),
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(admin_access),
 ) -> DeleteResponse:
     """Delete a supplier. Requires a valid human confirmation."""
+    _get_scoped(supplier_id, context)
     if not confirmation_id:
         raise HTTPException(status_code=403, detail="Confirmación humana requerida.")
     ok = confirmation.validate_and_consume(
@@ -228,7 +262,7 @@ def delete_supplier(
         supplier_id=supplier_id,
         action="delete",
         params={},
-        actor_uuid=str(current_user.get("uuid")),
+        actor_uuid=str(context.user_uuid),
     )
     if not ok:
         raise HTTPException(status_code=403, detail="Confirmación inválida, expirada o reutilizada.")
@@ -238,7 +272,7 @@ def delete_supplier(
         raise HTTPException(status_code=404, detail="Supplier not found")
     _supplier_audit_logger.warning(
         "action=supplier_delete actor=%s supplier_id=%s confirmed=true",
-        current_user.get("uuid"),
+        context.user_uuid,
         supplier_id,
     )
     _invalidate_all()

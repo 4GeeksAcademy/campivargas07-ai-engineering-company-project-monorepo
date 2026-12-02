@@ -10,17 +10,18 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import Response
 
-from app.domains.auth.dependencies import get_current_user
+from app.domains.access.policy import AccessContext, require_capability
 from app.domains.analytics.incidents.schemas import IncidentAnalysisResponse
 from app.domains.analytics.incidents.service import analyze_incidents_csv, get_latest_analysis
 
 router = APIRouter(prefix="/api/incidents", tags=["incidents"])
+read_access = require_capability(1)
 
 
 @router.post("/analyze", response_model=IncidentAnalysisResponse)
 async def analyze_incidents(
     file: UploadFile = File(...),
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
 ) -> IncidentAnalysisResponse:
     """Analyze an uploaded CSV of incidents. Requires authentication."""
     if not file.filename:
@@ -51,7 +52,7 @@ async def analyze_incidents(
         ) from exc
 
     try:
-        return analyze_incidents_csv(csv_text, file.filename)
+        return analyze_incidents_csv(csv_text, file.filename, f"{context.user_uuid}:{context.department_id}")
     except Exception as exc:  # pragma: no cover - defensive boundary for malformed CSV input
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -81,10 +82,10 @@ async def analyze_incidents(
     },
 )
 def export_latest_results(
-    current_user: dict = Depends(get_current_user),
+    context: AccessContext = Depends(read_access),
 ) -> Response:
     """Export latest analysis results as CSV. Requires authentication."""
-    latest = get_latest_analysis()
+    latest = get_latest_analysis(f"{context.user_uuid}:{context.department_id}")
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

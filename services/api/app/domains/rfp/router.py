@@ -4,18 +4,20 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import StreamingResponse
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.database import get_db
-from app.domains.auth.dependencies import get_current_user
+from app.domains.access.identity import resolve_user
+from app.domains.access.models import UserAssignment
+from app.domains.access.policy import access_context, check_capability
+from app.domains.auth.dependencies import get_current_user, oauth2_scheme
 from app.domains.rfp import events as rfp_events
 from app.domains.rfp import service as rfp_service
 from app.domains.rfp.errors import RfpNotFoundError, RfpValidationError
-from app.domains.rfp.models import RfpTicket
+from app.domains.rfp.models import RfpParticipant, RfpTicket
 from app.domains.rfp.repository import RfpRepository
 from app.domains.rfp.schemas import (
     RfpApprovalDecisionRequest,
@@ -50,15 +52,15 @@ async def stream_rfp_events(
     )
 
 
-def _can_access_rfp_ticket(current_user: dict, ticket) -> bool:
-    if str(current_user.get("role", "")).lower() == "admin":
-        return True
-    if ticket.submitted_by_uuid is None:
-        return True
-    try:
-        return str(ticket.submitted_by_uuid) == str(current_user.get("uuid"))
-    except Exception:
-        return False
+def _can_access_rfp_ticket(session: Session, current_user: dict, ticket: RfpTicket) -> bool:
+    context = access_context(current_user)
+    return session.exec(
+        select(RfpParticipant).where(
+            RfpParticipant.ticket_id == ticket.id,
+            RfpParticipant.user_uuid == context.user_uuid,
+            RfpParticipant.department_id == context.department_id,
+        )
+    ).first() is not None
 
 
 @router.get("")
@@ -66,14 +68,18 @@ def list_rfp_requests(
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    from sqlmodel import select
-
-    from app.domains.rfp.models import RfpTicket
-
-    stmt = select(RfpTicket).order_by(RfpTicket.created_at.desc()).limit(50)
+    context = access_context(current_user)
+    stmt = (
+        select(RfpTicket)
+        .join(RfpParticipant, RfpParticipant.ticket_id == RfpTicket.id)
+        .where(
+            RfpParticipant.user_uuid == context.user_uuid,
+            RfpParticipant.department_id == context.department_id,
+        )
+        .order_by(RfpTicket.created_at.desc())
+        .limit(50)
+    )
     tickets = list(session.exec(stmt).all())
-    if str(current_user.get("role", "")).lower() != "admin":
-        tickets = [t for t in tickets if _can_access_rfp_ticket(current_user, t)]
     return [
         {
             "ticket_id": str(t.id),
@@ -86,20 +92,13 @@ def list_rfp_requests(
     ]
 
 
-def _current_user_uuid(current_user: dict) -> Optional[uuid.UUID]:
-    raw = current_user.get("uuid")
-    try:
-        return uuid.UUID(str(raw)) if raw else None
-    except ValueError:
-        return None
-
-
 @router.post("", status_code=202, response_model=RfpCreateResponse)
 async def create_rfp_request(
     file: UploadFile = File(...),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
     if file.content_type not in ("application/pdf", "application/octet-stream") and not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted.")
@@ -111,17 +110,21 @@ async def create_rfp_request(
     if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail="File too large.")
 
-    idempotency_key = hashlib.sha256(content).hexdigest() + ":" + str(_current_user_uuid(current_user))
+    context = access_context(current_user)
+    idempotency_key = hashlib.sha256(content).hexdigest() + ":" + str(context.user_uuid)
 
     ticket = rfp_service.create_ticket(
         session=session,
         filename=file.filename or "upload.pdf",
         content=content,
-        submitted_by_uuid=_current_user_uuid(current_user),
+        submitted_by_uuid=context.user_uuid,
+        department_id=context.department_id,
         idempotency_key=idempotency_key,
     )
 
-    background_tasks.add_task(rfp_service.process_rfp_ticket, ticket.id)
+    if not _can_access_rfp_ticket(session, current_user, ticket):
+        raise HTTPException(status_code=403, detail="RFP participant access required.")
+    background_tasks.add_task(rfp_service.process_rfp_ticket, ticket.id, token, context)
 
     return RfpCreateResponse(ticket_id=ticket.id, status=ticket.status)
 
@@ -132,20 +135,22 @@ def generate_rfp_request(
     background_tasks: BackgroundTasks = BackgroundTasks(),
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
+    token: str = Depends(oauth2_scheme),
 ):
     try:
         ticket = rfp_service.get_ticket(session, ticket_id)
     except RfpNotFoundError:
         raise HTTPException(status_code=404, detail="RFP ticket not found.")
-    if not _can_access_rfp_ticket(current_user, ticket):
-        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    check_capability(access_context(current_user), 2)
+    if not _can_access_rfp_ticket(session, current_user, ticket):
+        raise HTTPException(status_code=403, detail="RFP participant access required.")
     try:
         ticket, run = rfp_service.start_rfp_generation(session, ticket_id)
     except RfpNotFoundError:
         raise HTTPException(status_code=404, detail="RFP ticket not found.")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    background_tasks.add_task(rfp_service.process_rfp_generation, ticket.id)
+    background_tasks.add_task(rfp_service.process_rfp_generation, ticket.id, token, access_context(current_user))
     return RfpGenerateResponse(ticket_id=ticket.id, status=ticket.status, run_id=run.id)
 
 
@@ -159,8 +164,8 @@ def get_rfp_status(
         ticket = rfp_service.get_ticket(session, ticket_id)
     except RfpNotFoundError:
         raise HTTPException(status_code=404, detail="RFP ticket not found.")
-    if not _can_access_rfp_ticket(current_user, ticket):
-        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    if not _can_access_rfp_ticket(session, current_user, ticket):
+        raise HTTPException(status_code=403, detail="RFP participant access required.")
     repo = RfpRepository(session)
     run = repo.get_generation_run(ticket_id)
     return RfpStatusResponse(
@@ -191,8 +196,8 @@ def get_rfp_result(
         ticket = rfp_service.get_ticket(session, ticket_id)
     except RfpNotFoundError:
         raise HTTPException(status_code=404, detail="RFP ticket not found.")
-    if not _can_access_rfp_ticket(current_user, ticket):
-        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    if not _can_access_rfp_ticket(session, current_user, ticket):
+        raise HTTPException(status_code=403, detail="RFP participant access required.")
 
     repo = RfpRepository(session)
     metadata = repo.get_metadata(ticket_id)
@@ -334,31 +339,14 @@ def _get_ticket_for_review(
     session: Session,
     ticket_id: uuid.UUID,
     current_user: dict,
-    *,
-    department_id: str | None = None,
-    include_approvers: bool = False,
 ) -> RfpTicket:
     try:
         ticket = rfp_service.get_ticket(session, ticket_id)
     except RfpNotFoundError:
         raise HTTPException(status_code=404, detail="RFP ticket not found.") from None
-    if _can_access_rfp_ticket(current_user, ticket):
+    if _can_access_rfp_ticket(session, current_user, ticket):
         return ticket
-
-    if department_id is not None or include_approvers:
-        run = RfpRepository(session).get_approval_run(ticket_id)
-        if run is not None:
-            departments = list(run.active_departments)
-            if run.requires_ceo_approval:
-                departments.append("ceo")
-            if any(
-                (department_id is None or department_id == active)
-                and rfp_service.is_authorized_approver(current_user, active, session=session)
-                for active in departments
-            ):
-                return ticket
-
-    raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    raise HTTPException(status_code=403, detail="RFP participant access required.")
 
 
 @router.post("/{ticket_id}/approval/start", status_code=202)
@@ -367,7 +355,9 @@ def start_approval(
     background_tasks: BackgroundTasks = BackgroundTasks(),
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
+    token: str = Depends(oauth2_scheme),
 ):
+    check_capability(access_context(current_user), 2)
     _get_ticket_for_review(session, ticket_id, current_user)
     try:
         ticket, run = rfp_service.start_rfp_approval(session, ticket_id)
@@ -375,7 +365,7 @@ def start_approval(
         raise HTTPException(status_code=404, detail="RFP ticket not found.")
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    background_tasks.add_task(rfp_service.process_rfp_approval, ticket.id)
+    background_tasks.add_task(rfp_service.process_rfp_approval, ticket.id, token, access_context(current_user))
     return {"ticket_id": str(ticket.id), "status": ticket.status, "run_id": str(run.id)}
 
 
@@ -385,7 +375,7 @@ def get_approvals(
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    ticket = _get_ticket_for_review(session, ticket_id, current_user, include_approvers=True)
+    ticket = _get_ticket_for_review(session, ticket_id, current_user)
     repo = RfpRepository(session)
     run = repo.get_approval_run(ticket_id)
     approvals = repo.list_human_approvals(ticket_id)
@@ -412,7 +402,7 @@ def get_department_review(
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    ticket = _get_ticket_for_review(session, ticket_id, current_user, department_id=department_id)
+    ticket = _get_ticket_for_review(session, ticket_id, current_user)
     repo = RfpRepository(session)
     gen_handoff = repo.get_generation_handoff(ticket_id)
     section = None
@@ -455,6 +445,10 @@ def submit_department_decision(
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    check_capability(access_context(current_user), 2)
+    _get_ticket_for_review(session, ticket_id, current_user)
+    if not rfp_service.is_authorized_approver(current_user, department_id, session=session):
+        raise HTTPException(status_code=403, detail="User is not an authorized approver.")
     try:
         result = rfp_service.submit_approval_decision(
             session=session,
@@ -481,6 +475,10 @@ def submit_ceo_decision(
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    check_capability(access_context(current_user), 2)
+    _get_ticket_for_review(session, ticket_id, current_user)
+    if not rfp_service.is_authorized_approver(current_user, "ceo", session=session):
+        raise HTTPException(status_code=403, detail="User is not an authorized approver.")
     try:
         result = rfp_service.submit_approval_decision(
             session=session,
@@ -522,12 +520,74 @@ def get_final_document(
     }
 
 
+@router.get("/{ticket_id}/participants")
+def list_participants(
+    ticket_id: uuid.UUID,
+    session: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    check_capability(access_context(current_user), 3)
+    if session.get(RfpTicket, ticket_id) is None:
+        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    rows = session.exec(select(RfpParticipant).where(RfpParticipant.ticket_id == ticket_id)).all()
+    return [{"user_uuid": str(row.user_uuid), "department_id": str(row.department_id)} for row in rows]
+
+
+@router.put("/{ticket_id}/participants/{user_id}")
+def assign_participant(
+    ticket_id: uuid.UUID,
+    user_id: str,
+    session: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    check_capability(access_context(current_user), 3)
+    if session.get(RfpTicket, ticket_id) is None:
+        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    user, user_uuid = resolve_user(user_id)
+    if not user.get("is_active", False):
+        raise HTTPException(status_code=409, detail="User is inactive.")
+    assignment = session.exec(select(UserAssignment).where(UserAssignment.user_uuid == user_uuid)).first()
+    if assignment is None:
+        raise HTTPException(status_code=409, detail="User has no assignment.")
+    row = session.exec(select(RfpParticipant).where(
+        RfpParticipant.ticket_id == ticket_id,
+        RfpParticipant.user_uuid == user_uuid,
+    )).first()
+    if row is None:
+        row = RfpParticipant(ticket_id=ticket_id, user_uuid=user_uuid, department_id=assignment.department_id)
+    else:
+        row.department_id = assignment.department_id
+    session.add(row)
+    session.commit()
+    return {"user_uuid": str(user_uuid), "department_id": str(assignment.department_id)}
+
+
+@router.delete("/{ticket_id}/participants/{user_id}", status_code=204)
+def remove_participant(
+    ticket_id: uuid.UUID,
+    user_id: str,
+    session: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    check_capability(access_context(current_user), 3)
+    _, user_uuid = resolve_user(user_id)
+    row = session.exec(select(RfpParticipant).where(
+        RfpParticipant.ticket_id == ticket_id,
+        RfpParticipant.user_uuid == user_uuid,
+    )).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="RFP participant not found.")
+    session.delete(row)
+    session.commit()
+
+
 @router.post("/approvers", status_code=201)
 def assign_approver(
     payload: RfpApproverAssignRequest,
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    check_capability(access_context(current_user), 3)
     try:
         row = rfp_service.assign_department_approver(
             session=session,
@@ -547,5 +607,6 @@ def list_approvers(
     session: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    check_capability(access_context(current_user), 3)
     rows = rfp_service.list_department_approvers(session, department_id)
     return [{"department_id": r.department_id, "user_uuid": r.user_uuid, "responsible_name": r.responsible_name} for r in rows]

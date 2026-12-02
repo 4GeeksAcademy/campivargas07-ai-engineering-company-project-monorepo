@@ -37,6 +37,7 @@ class IncidentService:
         branch: str,
         origin: str = "api",
         external_ref: str | None = None,
+        department_id: str | None = None,
     ) -> Incident:
         """Validate, check duplicates, create and persist a new incident."""
         validate_incident_input(
@@ -58,6 +59,7 @@ class IncidentService:
             branch=branch.strip(),
             origin=origin,
             external_ref=external_ref,
+            department_id=department_id,
         )
         self.repo.insert(incident)
         return incident
@@ -79,9 +81,10 @@ class IncidentService:
         status: str | None = None,
         category: str | None = None,
         branch: str | None = None,
+        department_id: str | None = None,
     ) -> list[Incident]:
         """List all incidents, optionally filtered."""
-        incidents = self.repo.get_all()
+        incidents = self.repo.get_all(department_id=department_id)
 
         if status:
             s = normalize_status(status)
@@ -120,9 +123,9 @@ class IncidentService:
     # Summary
     # ------------------------------------------------------------------
 
-    def get_summary(self) -> dict:
+    def get_summary(self, department_id: str | None = None) -> dict:
         """Return aggregate summary of all incidents."""
-        return self.repo.get_summary()
+        return self.repo.get_summary(department_id=department_id)
 
     # ------------------------------------------------------------------
     # Seed helper

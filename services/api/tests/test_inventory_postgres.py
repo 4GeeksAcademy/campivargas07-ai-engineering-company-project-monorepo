@@ -202,6 +202,7 @@ def test_pg_concurrent_outbound_movements_prevent_negative_stock(pg_engine):
                     local_id="MED-001",
                     quantity=Decimal("7.0"),
                     user_uuid=user_uuid,
+                    department_id=None,
                 )
                 return {"success": True, "worker_id": worker_id, "exit_id": exit_rec.id}
             except InsufficientStockError as exc:
@@ -227,7 +228,7 @@ def test_pg_concurrent_outbound_movements_prevent_negative_stock(pg_engine):
 
     # 4. Final verification: remaining stock is strictly 3.0
     with Session(pg_engine) as verify_session:
-        final_stock = get_stock_for_ingredient_and_local(verify_session, ing_id, "MED-001")
+        final_stock = get_stock_for_ingredient_and_local(verify_session, ing_id, "MED-001", None)
         assert final_stock == Decimal("3.0"), f"Expected stock 3.0, got: {final_stock}"
 
         # Verify only 1 exit record exists

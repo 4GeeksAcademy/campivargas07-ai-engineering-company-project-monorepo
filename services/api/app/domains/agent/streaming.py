@@ -32,6 +32,7 @@ async def stream_agent_query(
     thread_id: str | None = None,
     conversation_id: str | None = None,
     user_uuid: str | None = None,
+    delegated_token: str | None = None,
     memory_policy: Any = None,
     on_token: Callable[[str, int, bool], Any] | None = None,
     checkpointer: Any = None,
@@ -287,7 +288,7 @@ async def stream_agent_query(
     try:
         q = IncidentToolInput.model_validate(incident_query or {})
         agent_guardrails.guard_tool_call("query_incidents_mcp", q.model_dump(mode="json"))
-        incident_result = query_incidents_via_mcp(q)
+        incident_result = query_incidents_via_mcp(q, delegated_token=delegated_token)
     except agent_guardrails.GuardrailBlocked as exc:
         agent_guardrails.record_guardrail_event(
             run_id=resolved_run_id,

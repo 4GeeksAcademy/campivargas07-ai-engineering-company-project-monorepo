@@ -30,6 +30,12 @@ export interface UserOut {
   email: string;
   role: string;
   is_active: boolean;
+  role_id?: string | null;
+  role_name?: string | null;
+  role_rank?: number | null;
+  department_id?: string | null;
+  department_code?: string | null;
+  department_name?: string | null;
 }
 
 export interface ProfileOut {

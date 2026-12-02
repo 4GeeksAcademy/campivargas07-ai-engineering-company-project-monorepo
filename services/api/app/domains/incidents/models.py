@@ -31,6 +31,7 @@ class Incident:
     updated_at: str
     origin: str = "api"
     external_ref: str | None = None  # CSV incident_id for idempotent imports
+    department_id: str | None = None
 
     # ------------------------------------------------------------------
     # Serialization
@@ -49,6 +50,7 @@ class Incident:
             "updated_at": self.updated_at,
             "origin": self.origin,
             "external_ref": self.external_ref,
+            "department_id": self.department_id,
         }
 
     @classmethod
@@ -65,6 +67,7 @@ class Incident:
             updated_at=data["updated_at"],
             origin=data.get("origin", "api"),
             external_ref=data.get("external_ref"),
+            department_id=data.get("department_id"),
         )
 
     def to_response_dict(self) -> dict:
@@ -90,6 +93,7 @@ class Incident:
         branch: str,
         origin: str = "api",
         external_ref: str | None = None,
+        department_id: str | None = None,
     ) -> Incident:
         """Create a new incident with server-generated id and timestamps."""
         now = _now_iso()
@@ -104,4 +108,5 @@ class Incident:
             updated_at=now,
             origin=origin,
             external_ref=external_ref,
+            department_id=department_id,
         )

@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+import pytest
+
+
+@pytest.fixture
+def auth_headers(assigned_admin_headers):
+    return assigned_admin_headers
 
 
 SAMPLE_SUPPLIER = {
@@ -46,10 +52,9 @@ def create_supplier(
     return response.json()
 
 
-def test_list_suppliers_is_public_and_empty(client: TestClient):
+def test_list_suppliers_requires_authentication(client: TestClient):
     response = client.get("/api/suppliers")
-    assert response.status_code == 200
-    assert response.json() == {"suppliers": [], "total": 0}
+    assert response.status_code == 401
 
 
 def test_create_supplier_requires_authentication(client: TestClient):
@@ -64,7 +69,7 @@ def test_create_and_get_supplier(client: TestClient, auth_headers: dict[str, str
     assert created["nombre"] == SAMPLE_SUPPLIER["nombre"]
     assert created["updated_at"] is None
 
-    response = client.get(f"/api/suppliers/{created['id']}")
+    response = client.get(f"/api/suppliers/{created['id']}", headers=auth_headers)
     assert response.status_code == 200
     assert response.json() == created
 
@@ -76,8 +81,8 @@ def test_list_filters_by_country_and_category(
     create_supplier(client, auth_headers)
     create_supplier(client, auth_headers, SAMPLE_SUPPLIER_USA)
 
-    by_country = client.get("/api/suppliers?country=Colombia").json()
-    by_category = client.get("/api/suppliers?category=verdura").json()
+    by_country = client.get("/api/suppliers?country=Colombia", headers=auth_headers).json()
+    by_category = client.get("/api/suppliers?category=verdura", headers=auth_headers).json()
 
     assert by_country["total"] == 1
     assert by_country["suppliers"][0]["pais"] == "Colombia"
@@ -170,7 +175,7 @@ def test_update_status_and_delete_supplier(
         headers=auth_headers,
     )
     assert delete_response.status_code == 200
-    assert client.get(supplier_path).status_code == 404
+    assert client.get(supplier_path, headers=auth_headers).status_code == 404
 
 
 def test_unknown_and_non_numeric_ids_return_404(
@@ -178,7 +183,7 @@ def test_unknown_and_non_numeric_ids_return_404(
     auth_headers: dict[str, str],
 ):
     for supplier_id in ("99999", "not-a-number"):
-        assert client.get(f"/api/suppliers/{supplier_id}").status_code == 404
+        assert client.get(f"/api/suppliers/{supplier_id}", headers=auth_headers).status_code == 404
         assert client.patch(
             f"/api/suppliers/{supplier_id}/rate",
             json={"montoMinimoOrden": 100},

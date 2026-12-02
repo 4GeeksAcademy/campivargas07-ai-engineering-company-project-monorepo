@@ -27,8 +27,9 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
     email: str | None = Field(default=None, description="New email address")
-    role: UserRole | None = Field(default=None, description="New role (admin only)")
 
 
 class UserResponse(BaseModel):
@@ -38,6 +39,8 @@ class UserResponse(BaseModel):
     role: str
     is_active: bool
     created_at: str
+    role_id: str | None = None
+    department_id: str | None = None
 
 
 class UserRegistrationResponse(BaseModel):

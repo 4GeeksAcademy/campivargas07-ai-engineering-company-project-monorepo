@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useIncidentList, useIncidentMutations, useIncidentSummary } from '@/lib/hooks/useIncidents';
+import { useAuth } from '@/lib/auth';
 import { IncidentForm } from './IncidentForm';
 import { IncidentList } from './IncidentList';
 import { IncidentSummary } from './IncidentSummary';
@@ -23,6 +24,8 @@ const IncidentsAnalyzer = dynamic(
 type Tab = 'board' | 'create' | 'analysis';
 
 export function IncidentBoard() {
+  const { user } = useAuth();
+  const rank = user?.user.role_rank ?? 0;
   const [tab, setTab] = useState<Tab>('board');
   const { summary, loading: summaryLoading, error: summaryError, refresh: refreshSummary } = useIncidentSummary();
   const { incidents, loading: listLoading, error: listError, refresh: refreshList } = useIncidentList();
@@ -60,6 +63,7 @@ export function IncidentBoard() {
         <button
           className={`${styles.tab} ${tab === 'create' ? styles.tabActive : ''}`}
           onClick={() => setTab('create')}
+          disabled={rank < 1}
         >
           Registrar
         </button>
@@ -86,6 +90,7 @@ export function IncidentBoard() {
               loading={listLoading}
               error={listError}
               onTransition={handleTransition}
+              canUpdate={rank >= 2}
               onRefresh={() => { refreshList(); refreshSummary(); }}
             />
           </section>

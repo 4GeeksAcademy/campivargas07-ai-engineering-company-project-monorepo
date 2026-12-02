@@ -34,7 +34,9 @@ def test_get_me_with_linked_profile(client: TestClient, create_test_user) -> Non
 
     assert data["user"]["id"] == str(user.doc_id)
     assert data["user"]["email"] == "mariana.ceo@brasaland.com"
-    assert data["user"]["role"] == "admin"
+    assert data["user"]["role"] == "unassigned"
+    assert data["user"]["role_id"] is None
+    assert data["user"]["department_id"] is None
     assert data["user"]["is_active"] is True
 
     assert data["profile"] is not None

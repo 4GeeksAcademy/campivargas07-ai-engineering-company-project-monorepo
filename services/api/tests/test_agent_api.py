@@ -77,6 +77,73 @@ def test_agent_returns_serialized_answer_and_coexists_with_knowledge(client, aut
     assert seen_knowledge == ["nivel Oro"]
 
 
+def test_agent_conversation_is_scoped_to_current_assignment(
+    client, auth_headers, db_session, test_db, monkeypatch
+):
+    import uuid
+
+    from sqlmodel import select
+
+    from app.domains.access.models import Department, UserAssignment
+    from app.domains.auth.service import decode_access_token
+
+    calls = []
+
+    def execute(question, **kwargs):
+        calls.append(kwargs)
+        return {"answer": "ok", "conversation_id": kwargs["conversation_id"]}
+
+    monkeypatch.setattr(agent_router, "execute_agent_query", execute)
+    token = auth_headers["Authorization"].split()[1]
+    user_id = int(decode_access_token(token)["sub"])
+    user = test_db.table("users").get(doc_id=user_id)
+    assignment = db_session.exec(
+        select(UserAssignment).where(UserAssignment.user_uuid == uuid.UUID(user["uuid"]))
+    ).one()
+    request = {"question": "puntos", "conversation_id": "same"}
+    first = client.post("/agent/query", headers=auth_headers, json=request)
+    assert first.status_code == 200 and first.json()["conversation_id"] == "same"
+    department = Department(code="marketing", name="Marketing")
+    db_session.add(department)
+    db_session.commit()
+    assignment.department_id = department.id
+    db_session.add(assignment)
+    db_session.commit()
+    second = client.post("/agent/query", headers=auth_headers, json=request)
+    assert second.status_code == 200 and second.json()["conversation_id"] == "same"
+    assert calls[0]["conversation_id"] != calls[1]["conversation_id"]
+
+
+def test_agent_denies_answer_if_assignment_changes_during_query(
+    client, auth_headers, sqlite_engine, monkeypatch
+):
+    import uuid
+
+    from sqlmodel import Session, select
+
+    from app.domains.access.models import Department, UserAssignment
+
+    def execute(question, **kwargs):
+        with Session(sqlite_engine) as db:
+            assignment = db.exec(
+                select(UserAssignment).where(
+                    UserAssignment.user_uuid == uuid.UUID(kwargs["user_uuid"])
+                )
+            ).one()
+            department = Department(code="marketing", name="Marketing")
+            db.add(department)
+            db.commit()
+            assignment.department_id = department.id
+            db.add(assignment)
+            db.commit()
+        return {"answer": "private"}
+
+    monkeypatch.setattr(agent_router, "execute_agent_query", execute)
+    response = client.post("/agent/query", headers=auth_headers, json={"question": "puntos"})
+    assert response.status_code == 403
+    assert "private" not in response.text
+
+
 @pytest.mark.parametrize(
     "error,status",
     [(ConfigurationError, 503), (ProviderError, 502), (StoreError, 503), (RuntimeError, 500)],

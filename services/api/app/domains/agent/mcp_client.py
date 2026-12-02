@@ -3,8 +3,8 @@
 Replaces the former direct HTTP client (`incident_tool.py`). The agent no
 longer calls the Incidents Manager by itself: it discovers and invokes the
 MCP server's tools through `langchain-mcp-adapters` over Streamable HTTP,
-authenticating with its own OAuth client-credentials token (scope
-`incidents:read` only — no mutations by natural language).
+authenticating with its own OAuth client-credentials token and delegating the
+authenticated user's API token (scope `incidents:read` only).
 
 No fallback to a direct HTTP call exists: if the MCP server is unavailable
 or unauthorized, the agent reports it explicitly (`unavailable`/`timeout`).
@@ -225,6 +225,7 @@ async def _invoke_mcp_async(
     *,
     server_url: str,
     token: str,
+    delegated_token: str,
 ) -> IncidentToolResult:
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
@@ -233,7 +234,10 @@ async def _invoke_mcp_async(
             "brasaland": {
                 "transport": "streamable_http",
                 "url": f"{server_url}/mcp" if not server_url.endswith("/mcp") else server_url,
-                "headers": {"Authorization": f"Bearer {token}"},
+                "headers": {
+                    "Authorization": f"Bearer {token}",
+                    "X-Brasaland-User-Token": delegated_token,
+                },
             }
         }
     )
@@ -324,6 +328,7 @@ def query_incidents_via_mcp(
     *,
     server_url: str | None = None,
     token_provider: McpTokenProvider | None = None,
+    delegated_token: str | None = None,
     tool_invoker: Callable[[IncidentToolInput, str, str], IncidentToolResult] | None = None,
     timeout_seconds: float = INCIDENT_MCP_TIMEOUT_SECONDS,
 ) -> IncidentToolResult:
@@ -331,6 +336,11 @@ def query_incidents_via_mcp(
 
     `tool_invoker` is injectable for tests; production uses the real adapter.
     """
+    if not delegated_token:
+        return IncidentToolResult(
+            status=IncidentToolStatus.PERMISSION_DENIED,
+            message="Se necesita una identidad de usuario autorizada para consultar incidencias.",
+        )
     resolved_url = (server_url or _resolve_server_url()).rstrip("/")
     if tool_invoker is not None:
 
@@ -351,7 +361,9 @@ def query_incidents_via_mcp(
             )
 
         async def _invoke() -> IncidentToolResult:
-            return await _invoke_mcp_async(query, server_url=resolved_url, token=token)
+            return await _invoke_mcp_async(
+                query, server_url=resolved_url, token=token, delegated_token=delegated_token
+            )
 
     async def _run() -> IncidentToolResult:
         try:

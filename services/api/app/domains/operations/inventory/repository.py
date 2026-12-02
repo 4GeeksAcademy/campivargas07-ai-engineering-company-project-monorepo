@@ -56,7 +56,7 @@ def create_ingredient(session: Session, data: IngredientCreate) -> Ingredient:
 
 
 def get_stock_for_ingredient_and_local(
-    session: Session, ingredient_id: uuid.UUID, local_id: str
+    session: Session, ingredient_id: uuid.UUID, local_id: str, department_id: uuid.UUID | None
 ) -> Decimal:
     """
     Calculate dynamic stock for an ingredient at a specific restaurant:
@@ -65,12 +65,14 @@ def get_stock_for_ingredient_and_local(
     inbound_stmt = select(func.coalesce(func.sum(IngredientEntry.quantity), Decimal("0.0"))).where(
         IngredientEntry.ingredient_id == ingredient_id,
         IngredientEntry.local_id == local_id,
+        IngredientEntry.department_id == department_id,
     )
     inbound_sum = session.exec(inbound_stmt).one()
 
     outbound_stmt = select(func.coalesce(func.sum(IngredientExit.quantity), Decimal("0.0"))).where(
         IngredientExit.ingredient_id == ingredient_id,
         IngredientExit.local_id == local_id,
+        IngredientExit.department_id == department_id,
     )
     outbound_sum = session.exec(outbound_stmt).one()
 
@@ -78,7 +80,7 @@ def get_stock_for_ingredient_and_local(
 
 
 def list_ingredients_with_stock(
-    session: Session, local_id: str
+    session: Session, local_id: str, department_id: uuid.UUID
 ) -> list[tuple[Ingredient, Decimal]]:
     """
     List all ingredients with calculated stock for the specified local_id.
@@ -94,7 +96,7 @@ def list_ingredients_with_stock(
     # Aggregated inbound sums
     inbound_stmt = (
         select(IngredientEntry.ingredient_id, func.sum(IngredientEntry.quantity))
-        .where(IngredientEntry.local_id == local_id)
+        .where(IngredientEntry.local_id == local_id, IngredientEntry.department_id == department_id)
         .group_by(IngredientEntry.ingredient_id)
     )
     inbounds = {row[0]: Decimal(str(row[1])) for row in session.exec(inbound_stmt).all()}
@@ -102,7 +104,7 @@ def list_ingredients_with_stock(
     # Aggregated outbound sums
     outbound_stmt = (
         select(IngredientExit.ingredient_id, func.sum(IngredientExit.quantity))
-        .where(IngredientExit.local_id == local_id)
+        .where(IngredientExit.local_id == local_id, IngredientExit.department_id == department_id)
         .group_by(IngredientExit.ingredient_id)
     )
     outbounds = {row[0]: Decimal(str(row[1])) for row in session.exec(outbound_stmt).all()}
@@ -123,6 +125,7 @@ def create_inbound_entry(
     local_id: str,
     quantity: Decimal,
     user_uuid: uuid.UUID,
+    department_id: uuid.UUID | None,
 ) -> IngredientEntry:
     """Record an authenticated inbound inventory movement."""
     entry = IngredientEntry(
@@ -130,6 +133,7 @@ def create_inbound_entry(
         local_id=local_id,
         quantity=quantity,
         user_uuid=user_uuid,
+        department_id=department_id,
         created_at=datetime.now(timezone.utc),
     )
     session.add(entry)
@@ -144,6 +148,7 @@ def create_outbound_exit_with_lock(
     local_id: str,
     quantity: Decimal,
     user_uuid: uuid.UUID,
+    department_id: uuid.UUID | None,
 ) -> IngredientExit:
     """
     Atomically verify stock and record an outbound movement.
@@ -158,7 +163,7 @@ def create_outbound_exit_with_lock(
         raise ValueError(f"Ingredient with ID '{ingredient_id}' not found")
 
     # 2. Calculate current stock for this local_id within the protected transaction
-    current_stock = get_stock_for_ingredient_and_local(session, ingredient_id, local_id)
+    current_stock = get_stock_for_ingredient_and_local(session, ingredient_id, local_id, department_id)
 
     # 3. Validate sufficient balance
     if current_stock < quantity:
@@ -176,6 +181,7 @@ def create_outbound_exit_with_lock(
         local_id=local_id,
         quantity=quantity,
         user_uuid=user_uuid,
+        department_id=department_id,
         created_at=datetime.now(timezone.utc),
     )
     session.add(exit_record)
@@ -186,6 +192,8 @@ def create_outbound_exit_with_lock(
 
 def list_orders(
     session: Session,
+    allowed_local_ids: list[str],
+    department_id: uuid.UUID | None,
     local_id: Optional[str] = None,
     ingredient_id: Optional[uuid.UUID] = None,
     order_type: Optional[str] = None,
@@ -201,6 +209,9 @@ def list_orders(
     if order_type in (None, "inbound"):
         entry_stmt = select(IngredientEntry, Ingredient).join(
             Ingredient, IngredientEntry.ingredient_id == Ingredient.id
+        ).where(
+            IngredientEntry.local_id.in_(allowed_local_ids),
+            IngredientEntry.department_id == department_id,
         )
         if local_id:
             entry_stmt = entry_stmt.where(IngredientEntry.local_id == local_id)
@@ -218,6 +229,7 @@ def list_orders(
                     local_id=entry.local_id,
                     quantity=entry.quantity,
                     user_uuid=entry.user_uuid,
+                    department_id=entry.department_id,
                     created_at=entry.created_at,
                 )
             )
@@ -226,6 +238,9 @@ def list_orders(
     if order_type in (None, "outbound"):
         exit_stmt = select(IngredientExit, Ingredient).join(
             Ingredient, IngredientExit.ingredient_id == Ingredient.id
+        ).where(
+            IngredientExit.local_id.in_(allowed_local_ids),
+            IngredientExit.department_id == department_id,
         )
         if local_id:
             exit_stmt = exit_stmt.where(IngredientExit.local_id == local_id)
@@ -243,6 +258,7 @@ def list_orders(
                     local_id=exit_rec.local_id,
                     quantity=exit_rec.quantity,
                     user_uuid=exit_rec.user_uuid,
+                    department_id=exit_rec.department_id,
                     created_at=exit_rec.created_at,
                 )
             )

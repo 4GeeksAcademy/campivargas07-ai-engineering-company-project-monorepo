@@ -92,7 +92,13 @@ def execute_tool(
             "La API de Brasaland excedió el tiempo límite; no se confirmó la operación.",
             correlation_id=correlation_id,
         )
-    except (BackendUnavailable, BackendAuthError):
+    except BackendAuthError:
+        result = fail(
+            ToolStatus.INSUFFICIENT_SCOPE,
+            "Se requiere una identidad de usuario delegada y autorizada.",
+            correlation_id=correlation_id,
+        )
+    except BackendUnavailable:
         result = fail(
             ToolStatus.BACKEND_UNAVAILABLE,
             "La API de Brasaland no está disponible en este momento.",

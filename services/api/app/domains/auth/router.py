@@ -39,6 +39,8 @@ from .service import (
     validate_password_policy,
     verify_password,
 )
+from app.domains.users.schemas import UserCreate, UserRegistrationResponse
+from app.domains.users import service as users_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _Q = Query()
@@ -73,9 +75,18 @@ def login(data: LoginRequest) -> TokenResponse:
     return TokenResponse(access_token=token)
 
 
+@router.post("/register", response_model=UserRegistrationResponse, status_code=201)
+def register(data: UserCreate) -> UserRegistrationResponse:
+    user = users_service.create_user(data)
+    return UserRegistrationResponse(detail="Registration pending administrator approval", id=user.id)
+
+
 @router.get("/me", response_model=AuthMeResponse)
 def get_me(current_user: dict = Depends(get_current_user)) -> AuthMeResponse:
     """Return the authenticated user's credentials and linked profile."""
+    assignment = current_user.get("access_assignment")
+    role = current_user.get("access_role")
+    department = current_user.get("access_department")
     user_out = UserOut(
         id=str(current_user.doc_id),
         uuid=current_user.get("uuid"),
@@ -83,6 +94,12 @@ def get_me(current_user: dict = Depends(get_current_user)) -> AuthMeResponse:
         role=current_user["role"],
         is_active=current_user["is_active"],
         created_at=current_user["created_at"],
+        role_id=str(assignment.role_id) if assignment else None,
+        department_id=str(assignment.department_id) if assignment else None,
+        role_name=role.name if role else None,
+        role_rank=role.rank if role else None,
+        department_code=department.code if department else None,
+        department_name=department.name if department else None,
     )
 
     profile_doc = profiles_table.get(_Q.user_id == str(current_user.doc_id))

@@ -66,10 +66,21 @@ export class AuthApiClient {
     
     if (!response.ok) {
       const error = await response.json().catch(() => ({ detail: 'Error desconocido' }));
-      throw new Error(error.detail || 'Error en la solicitud');
+      const message = typeof error.detail === 'string'
+        ? error.detail
+        : error.detail?.message || 'Error en la solicitud';
+      throw new AuthApiError(response.status, message);
     }
     
     return response.json();
+  }
+
+  async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+    const response = await fetch(`${this.getBaseUrl()}${path}`, {
+      ...options,
+      headers: { ...this.getHeaders(), ...options.headers },
+    });
+    return this.handleResponse<T>(response);
   }
 
   async login(data: LoginRequest): Promise<TokenResponse> {
@@ -85,7 +96,7 @@ export class AuthApiClient {
   }
 
   async register(data: RegisterRequest): Promise<UserRegistrationResponse> {
-    const response = await fetch(`${this.getBaseUrl()}/users`, {
+    const response = await fetch(`${this.getBaseUrl()}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -156,6 +167,13 @@ export class AuthApiClient {
 
   isAuthenticated(): boolean {
     return this.getToken() !== null;
+  }
+}
+
+export class AuthApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = 'AuthApiError';
   }
 }
 

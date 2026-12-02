@@ -10,7 +10,8 @@ from pypdf import PdfWriter
 from sqlmodel import Session
 
 from app.database import init_db
-from app.domains.rfp.models import RfpHandoff, RfpTicket
+from app.domains.access.models import UserAssignment
+from app.domains.rfp.models import RfpHandoff, RfpParticipant, RfpTicket
 from app.domains.rfp.service import get_db_engine as _orig_engine
 
 
@@ -43,7 +44,9 @@ def test_generate_unknown_ticket_404(client, auth_headers):
     assert res.status_code == 404
 
 
-def test_generate_from_completed_ticket_and_result(client, auth_headers, sqlite_engine):
+def test_generate_from_completed_ticket_and_result(client, assigned_admin_headers, sqlite_engine):
+    auth_headers = assigned_admin_headers
+    user_uuid = uuid.UUID(client.get("/auth/me", headers=auth_headers).json()["user"]["uuid"])
     init_db(bind_engine=sqlite_engine)
     ticket_id = uuid.uuid4()
     with Session(sqlite_engine) as session:
@@ -55,6 +58,13 @@ def test_generate_from_completed_ticket_and_result(client, auth_headers, sqlite_
             idempotency_key=str(uuid.uuid4()),
         )
         session.add(ticket)
+        session.commit()
+        from sqlmodel import select
+
+        assignment = session.exec(select(UserAssignment).where(UserAssignment.user_uuid == user_uuid)).one()
+        session.add(RfpParticipant(
+            ticket_id=ticket_id, user_uuid=user_uuid, department_id=assignment.department_id
+        ))
         session.commit()
     with Session(sqlite_engine) as session:
         handoff = RfpHandoff(

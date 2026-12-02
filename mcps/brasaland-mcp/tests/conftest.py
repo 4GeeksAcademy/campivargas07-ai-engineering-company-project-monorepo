@@ -178,6 +178,7 @@ class RecordedRequest:
     params: dict[str, Any]
     body: Any
     has_auth: bool
+    authorization: str
 
 
 @dataclass
@@ -192,6 +193,7 @@ class MockBrasaland:
     )
     raise_timeout: bool = False
     raise_connect_error: bool = False
+    required_authorization: str | None = None
 
     def set_response(self, method: str, path: str, status: int, body: Any) -> None:
         self.responses[(method.upper(), path)] = (status, body)
@@ -218,8 +220,11 @@ class MockBrasaland:
                     params=dict(request.url.params),
                     body=body,
                     has_auth=request.headers.get("authorization", "").startswith("Bearer "),
+                    authorization=request.headers.get("authorization", ""),
                 )
             )
+            if self.required_authorization is not None and request.headers.get("authorization") != self.required_authorization:
+                return httpx.Response(403, json={"detail": "out of scope"})
             key = (request.method, request.url.path)
             if key in self.responses:
                 status, payload = self.responses[key]
@@ -243,7 +248,6 @@ def backend(mock_brasaland) -> BrasalandBackend:
         "http://backend.test",
         timeout_seconds=5.0,
         transport=httpx.MockTransport(mock_brasaland.handler()),
-        token_provider=lambda: "service-jwt-token",
     )
     yield client_backend
     client_backend.close()
@@ -278,8 +282,6 @@ def mcp_server(oidc_provider, mock_brasaland) -> McpServerHarness:
         auth_issuer=TEST_ISSUER,
         auth_server_type="oidc",
         backend_url="http://backend.test",
-        backend_email="mcp-service@brasaland.test",
-        backend_password="not-used-in-tests",
         backend_timeout_seconds=5.0,
         host="127.0.0.1",
         port=port,
@@ -290,7 +292,6 @@ def mcp_server(oidc_provider, mock_brasaland) -> McpServerHarness:
         settings.backend_url,
         timeout_seconds=settings.backend_timeout_seconds,
         transport=httpx.MockTransport(mock_brasaland.handler()),
-        token_provider=lambda: "service-jwt-token",
     )
     mcp_auth = create_mcp_auth(settings, auth_server_config=oidc_provider.auth_server_config())
     app = build_app(settings, mcp_auth=mcp_auth, backend=test_backend)
@@ -349,6 +350,7 @@ def run_mcp_session(
     action: str,
     tool_name: str = "",
     arguments: Optional[dict[str, Any]] = None,
+    delegated_token: Optional[str] = "test-user-jwt",
 ):
     """Execute one MCP action (initialize/list_tools/call_tool) and normalize.
 
@@ -363,6 +365,8 @@ def run_mcp_session(
 
     async def _run():
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if delegated_token:
+            headers["X-Brasaland-User-Token"] = delegated_token
         async with streamablehttp_client(mcp_url, headers=headers) as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()

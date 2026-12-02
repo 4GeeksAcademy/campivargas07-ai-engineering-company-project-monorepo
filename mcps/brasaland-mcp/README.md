@@ -21,7 +21,7 @@ server*). No usa la capa de auth integrada de FastMCP.
 ## Arquitectura y dos fronteras de confianza
 
 ```
-cliente MCP ──(1) OAuth 2.1: JWT verificado con mcpauth──▶ Brasaland MCP ──(2) JWT de cuenta de servicio──▶ API Brasaland
+cliente MCP ──(1) OAuth 2.1 + JWT de usuario Brasaland──▶ Brasaland MCP ──(2) JWT de usuario──▶ API Brasaland
 ```
 
 1. **cliente → MCP**: access token OAuth emitido por un proveedor externo
@@ -29,14 +29,13 @@ cliente MCP ──(1) OAuth 2.1: JWT verificado con mcpauth──▶ Brasaland M
    id), expiración y scopes. Sin token válido no hay `initialize`, ni
    `tools/list`, ni `tools/call` (401 en transporte). La metadata OAuth es
    pública; el discovery de herramientas no.
-2. **MCP → API Brasaland**: el MCP usa una **cuenta de servicio dedicada**
-   (`MCP_BACKEND_SERVICE_EMAIL/PASSWORD`) que inicia sesión por el
-   `POST /auth/login` real; el JWT del backend se cachea en memoria y se
-   refresca antes de expirar. **No** hay passthrough del token del cliente
-   (emisor/audiencia distintos), **no** se copia `SECRET_KEY` y no hay tokens
-   hardcodeados. La autorización del usuario se ejerce en la frontera 1
-   (scopes por operación) y su identidad OAuth (`client_id`, `sub`) queda en
-   el log de auditoría.
+2. **MCP → API Brasaland**: el cliente también envía el JWT de sesión de
+   Brasaland en `X-Brasaland-User-Token`. El MCP lo delega a la API, que
+   verifica su firma, vigencia y asignación actual para cada operación. Sin
+   identidad delegada se rechaza la llamada; no existe fallback a una cuenta
+   de servicio. El token OAuth y el JWT de Brasaland son credenciales
+   diferentes. La comunicación entre ambos servicios debe protegerse con TLS
+   fuera de un entorno local confiable; nunca registrar los tokens.
 
 ## Herramientas y scopes (mínimo privilegio)
 
@@ -87,10 +86,10 @@ Nivel tool (envelope estructurado `{status, message, correlation_id, field?}`):
 | `not_found` | incidencia/producto inexistente (404) |
 | `invalid_transition` | la máquina de estados del backend rechazó el cambio (400 en `/status`) |
 | `duplicate` | incidencia duplicada (409) |
-| `insufficient_scope` | token válido sin el scope requerido por la tool |
+| `insufficient_scope` | scope insuficiente, identidad delegada ausente o acceso rechazado por la API |
 | `write_not_supported` | escritura intentada sobre superficie de sólo lectura |
 | `backend_timeout` | la API excedió `MCP_BACKEND_TIMEOUT_SECONDS` |
-| `backend_unavailable` | API inalcanzable, 5xx o credencial de servicio rechazada |
+| `backend_unavailable` | API inalcanzable o 5xx |
 | `internal_error` | fallo inesperado (detalles nunca expuestos) |
 
 ## Auditoría
@@ -114,8 +113,6 @@ registro habitual; los rechazos OAuth de transporte no son invocaciones de tool.
 | `MCP_AUTH_ISSUER` | sí | Issuer OIDC/OAuth 2.1 del proveedor (discovery + JWKS) |
 | `MCP_AUTH_SERVER_TYPE` | no (`oidc`) | `oidc` o `oauth` (RFC 8414) |
 | `BRASALAND_API_URL` | sí | URL interna del backend FastAPI (p. ej. `http://127.0.0.1:8000`); no se expone públicamente |
-| `MCP_BACKEND_SERVICE_EMAIL` | sí | Email de la cuenta de servicio MCP en Brasaland |
-| `MCP_BACKEND_SERVICE_PASSWORD` | sí | Password de la cuenta de servicio |
 | `MCP_BACKEND_TIMEOUT_SECONDS` | no (`5.0`) | Timeout HTTP hacia el backend |
 | `MCP_HOST` / `MCP_PORT` | no (`127.0.0.1`/`9100`) | Bind del servidor; en Codespaces usar `0.0.0.0` |
 | `MCP_LOG_LEVEL` | no (`INFO`) | Nivel de log |
@@ -164,22 +161,27 @@ proveedor OAuth y ejecutar un flujo completo por tool (incluido el intento
 de escritura sobre inventario, que debe fallar de forma controlada con
 `write_not_supported`). Sólo se publica el puerto del MCP; el backend no se
 expone.
+Usar únicamente identidades y datos de prueba en una instancia controlada; no
+entregar JWTs de usuarios reales a servicios externos.
 
 ## Cliente del agente LangGraph
 
 El agente (`services/api/app/domains/agent/mcp_client.py`) consume este
 servidor con `langchain-mcp-adapters` usando client-credentials OAuth con
-**sólo `incidents:read`**. No existe fallback HTTP directo al Incidents
+**sólo `incidents:read`** y delegando el JWT de sesión del usuario. No existe fallback HTTP directo al Incidents
 Manager: si el MCP falla, el agente responde `unavailable`/`timeout` de forma
 explícita.
 
 
 ## Inspector: diagnostico de conexion con Bearer
 
-En Inspector 2.13.0: agregar el servidor con Streamable HTTP y su URL /mcp.
+En un Inspector controlado y con credenciales de prueba: agregar el servidor
+con Streamable HTTP y su URL /mcp.
 En Settings > Custom Headers, usar una sola fila Authorization con valor
 `Bearer TOKEN`: un espacio y el access_token completo, sin repetir Bearer,
 sin comillas y sin pegar el JSON de Auth0. El valor debe tener dos palabras.
+Para ejecutar herramientas, agregar también `X-Brasaland-User-Token` con un
+JWT de sesión de prueba de la API Brasaland.
 El SDK ya envia `Accept: application/json, text/event-stream`; no duplicarlo.
 Cerrar Settings y reconectar para aplicar los cambios.
 

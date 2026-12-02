@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 from typing import List, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -63,6 +64,7 @@ class SupplierBase(BaseModel):
 # --- Input: Create ---
 
 class SupplierCreate(SupplierBase):
+    department_id: UUID | None = None
     status: SupplierStatus = Field(
         default=SupplierStatus.activo,
         description="Estado del proveedor (activo o suspendido)",
@@ -100,6 +102,7 @@ class SupplierConfirmationResponse(BaseModel):
 
 class SupplierResponse(SupplierBase):
     id: str = Field(..., description="ID único del proveedor (TinyDB doc_id)")
+    department_id: str | None = None
     status: SupplierStatus
     updated_at: Optional[str] = Field(
         default=None,
